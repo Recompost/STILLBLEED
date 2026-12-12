@@ -1,0 +1,443 @@
+/* The session log: the game's error output (every [module] line) also goes to
+ * a file, so players and launchers have a log without redirecting anything.
+ *
+ *   ILLBLEED_LOG unset    <saves dir>\log.txt: the directory of
+ *                         $ILLBLEED_SAVESTATE_DIR, else of $ILLBLEED_VMU, else
+ *                         <exe dir>\saves (where the game's saves are)
+ *   ILLBLEED_LOG=<file>   that file
+ *   ILLBLEED_LOG=0/none   no log file
+ *
+ * The previous session's log is kept as log.prev.txt (<name>.prev<ext>).  If
+ * the error output already goes to a file (tools/play.ps1, `2> log.txt`),
+ * that file is the log.  With a console or a pipe (a launcher reading the
+ * output) the output is teed: the file first, then, through a bounded queue
+ * and a thread of its own, the original output (a stalled console drops
+ * lines from the console, never from the file).  In every case fd 2 writes
+ * into a 1 MiB pipe and a thread copies it to the file, so no write of the
+ * game waits for the disk: written directly, the flush thread's fflush held
+ * the stream lock across the file write, and with play.ps1's write-through
+ * file every fprintf(stderr) of the game waited for the disk meanwhile (review
+ * 4 B-2; 0.1-0.3 s freezes in a v0.7.19 session, two of them right after a
+ * statistics line).  atexit, the unhandled-exception filter, SIGABRT and the
+ * console handler drain the pipe first.  If the pipe cannot be set up, fd 2
+ * goes to the file directly as before.  bugreport.c copies sh4rt_log_path().
+ *
+ * stderr is fully buffered in every case, written out by a thread every
+ * 100 ms (and at exit, on a crash, abort or Ctrl+C).  An unbuffered stream
+ * costs one WriteFile per character in the UCRT: the 5-second [spg]/[aica]
+ * statistics lines took 40-60 ms of the emulation thread's field with
+ * llvm-mingw, whose start-up code makes stderr unbuffered (the installed
+ * player build hitched every 5 s; clang-cl left stderr alone when it was a
+ * file).  Measured: 2.5 ms per statistics line unbuffered, 0.08 buffered. */
+#include "sh4rt.h"
+
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static char g_log_path[1024];
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <fcntl.h>
+#include <io.h>
+
+static HANDLE g_file = INVALID_HANDLE_VALUE, g_orig = INVALID_HANDLE_VALUE, g_rd = NULL, g_thread = NULL;
+static HANDLE g_path_h = INVALID_HANDLE_VALUE;   /* the open log file (not owned): its name now */
+
+/* The log's path as it is now, from the open handle: a second instance
+ * started later renames this one's log.txt to log.prev.txt (the file stays
+ * open: FILE_SHARE_DELETE), and its bug report must copy this session's log,
+ * not the other instance's new log.txt.  Falls back to the name opened. */
+const char *sh4rt_log_path(void) {
+    if (!g_log_path[0]) return NULL;
+    static char live[1024];
+    WCHAR w[1024];
+    DWORD n = g_path_h != INVALID_HANDLE_VALUE ? GetFinalPathNameByHandleW(g_path_h, w, 1024, FILE_NAME_NORMALIZED) : 0;
+    if (n && n < 1024) {
+        const WCHAR *p = w;
+        if (!wcsncmp(p, L"\\\\?\\UNC\\", 8)) { w[6] = L'\\'; p = w + 6; }   /* \\?\UNC\srv -> \\srv */
+        else if (!wcsncmp(p, L"\\\\?\\", 4)) p += 4;
+        if (WideCharToMultiByte(CP_ACP, 0, p, -1, live, (int)sizeof live, NULL, NULL) > 0) return live;
+    }
+    return g_log_path;
+}
+static volatile LONG g_drained;
+static LPTOP_LEVEL_EXCEPTION_FILTER g_prev_filter;
+
+/* The original output (a console, a launcher's pipe) has its own thread and
+ * a bounded queue: a console blocked by a text selection or a launcher that
+ * stops reading never holds up the file, and through it every fprintf(stderr)
+ * of the game (review M7).  What does not fit in the queue is dropped from
+ * the console only; the file has everything. */
+#define CON_QUEUE (256u << 10)
+static char *g_con_q;
+static size_t g_con_head, g_con_len, g_con_dropped;
+static CRITICAL_SECTION g_con_lock;
+static HANDLE g_con_event, g_con_thread;
+static volatile LONG g_con_busy;      /* the console thread is inside a write */
+static DWORD g_con_mode_orig;         /* console input mode before quick edit was turned off */
+static int g_con_mode_changed;
+
+static void con_push(const char *p, DWORD n) {
+    EnterCriticalSection(&g_con_lock);
+    if (g_con_len + n > CON_QUEUE) {
+        g_con_dropped += n;
+    } else {
+        for (DWORD i = 0; i < n;) {
+            size_t at = (g_con_head + g_con_len) % CON_QUEUE, run = CON_QUEUE - at;
+            if (run > n - i) run = n - i;
+            memcpy(g_con_q + at, p + i, run);
+            g_con_len += run;
+            i += (DWORD)run;
+        }
+    }
+    LeaveCriticalSection(&g_con_lock);
+    SetEvent(g_con_event);
+}
+
+static DWORD WINAPI con_thread(LPVOID arg) {
+    (void)arg;
+    char buf[8192];
+    for (;;) {
+        WaitForSingleObject(g_con_event, INFINITE);
+        for (;;) {
+            size_t dropped = 0, n = 0;
+            EnterCriticalSection(&g_con_lock);
+            if (g_con_dropped && g_con_len == 0) { dropped = g_con_dropped; g_con_dropped = 0; }
+            n = g_con_len < sizeof buf ? g_con_len : sizeof buf;
+            size_t run = CON_QUEUE - g_con_head;
+            if (run > n) run = n;
+            memcpy(buf, g_con_q + g_con_head, run);
+            memcpy(buf + run, g_con_q, n - run);
+            g_con_head = (g_con_head + n) % CON_QUEUE;
+            g_con_len -= n;
+            if (n || dropped) InterlockedExchange(&g_con_busy, 1);
+            LeaveCriticalSection(&g_con_lock);
+            if (!n && !dropped) break;
+            DWORD w;
+            if (n) WriteFile(g_orig, buf, (DWORD)n, &w, NULL);
+            if (dropped) {
+                char m[160];
+                int k = snprintf(m, sizeof m, "[log] %llu bytes of output not shown here (the console was not "
+                                 "reading); all of it is in the log file\n", (unsigned long long)dropped);
+                if (k > 0) WriteFile(g_orig, m, (DWORD)(k < (int)sizeof m ? k : (int)sizeof m - 1), &w, NULL);
+            }
+            InterlockedExchange(&g_con_busy, 0);
+        }
+    }
+}
+
+static DWORD WINAPI tee_thread(LPVOID arg) {
+    (void)arg;
+    static char buf[64 << 10];   /* one thread uses it; a flush-thread write-out is at most 64 KiB */
+    DWORD n, w;
+    while (ReadFile(g_rd, buf, sizeof buf, &n, NULL) && n) {
+        WriteFile(g_file, buf, n, &w, NULL);   /* the file first, never behind the console */
+        if (g_con_thread) con_push(buf, n);
+        else if (g_orig != INVALID_HANDLE_VALUE) WriteFile(g_orig, buf, n, &w, NULL);   /* no queue (out of memory) */
+    }
+    return 0;
+}
+
+/* close the pipe's write end (fd 2 and the std handle) and let the thread
+ * copy what is left; stderr then writes to the file directly */
+void sh4rt_log_flush(void) {
+    fflush(stderr);
+    if (!g_thread || InterlockedExchange(&g_drained, 1)) return;
+    HANDLE dup = INVALID_HANDLE_VALUE;
+    int fd = -1;
+    if (DuplicateHandle(GetCurrentProcess(), g_file, GetCurrentProcess(), &dup, 0, FALSE, DUPLICATE_SAME_ACCESS))
+        fd = _open_osfhandle((intptr_t)dup, _O_WRONLY | _O_APPEND | _O_BINARY);
+    if (fd >= 0) {
+        _dup2(fd, 2);   /* closes the pipe's write end: the thread reads the rest, then EOF */
+        _close(fd);
+        SetStdHandle(STD_ERROR_HANDLE, (HANDLE)_get_osfhandle(2));
+    }
+    if (WaitForSingleObject(g_thread, 2000) == WAIT_TIMEOUT) {
+        /* the copy thread is stuck (in a file write): whatever is still in
+         * the pipe goes to the file from here, without blocking on an empty
+         * pipe (other writers may still hold its write end) */
+        /* static, not on the stack: this also runs from the crash filter,
+         * where a stack overflow leaves only a few KB (review round 2 N9);
+         * g_drained lets only one caller in */
+        static char buf[8192];
+        DWORD avail = 0, n, w;
+        while (PeekNamedPipe(g_rd, NULL, 0, NULL, &avail, NULL) && avail &&
+               ReadFile(g_rd, buf, avail < sizeof buf ? avail : (DWORD)sizeof buf, &n, NULL) && n)
+            WriteFile(g_file, buf, n, &w, NULL);
+    }
+    if (g_con_thread) {   /* the console's last lines, if it is reading at all (at most 0.5 s) */
+        for (int i = 0; i < 50; i++) {
+            EnterCriticalSection(&g_con_lock);
+            int idle = g_con_len == 0 && !g_con_busy;
+            LeaveCriticalSection(&g_con_lock);
+            if (idle) break;
+            Sleep(10);
+        }
+    }
+    if (g_con_mode_changed) {   /* the console's own setting back (a terminal the player keeps using) */
+        HANDLE in = CreateFileA("CONIN$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                                OPEN_EXISTING, 0, NULL);
+        if (in != INVALID_HANDLE_VALUE) {
+            SetConsoleMode(in, g_con_mode_orig);
+            CloseHandle(in);
+        }
+        g_con_mode_changed = 0;
+    }
+}
+
+/* a console window: quick edit off, so a click in it does not start a text
+ * selection that stops the console's writers (restored at exit) */
+static void console_no_quick_edit(void) {
+    HANDLE in = CreateFileA("CONIN$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                            OPEN_EXISTING, 0, NULL);
+    if (in == INVALID_HANDLE_VALUE) return;
+    DWORD mode;
+    if (GetConsoleMode(in, &mode) && (mode & ENABLE_QUICK_EDIT_MODE)) {
+        if (SetConsoleMode(in, (mode & ~ENABLE_QUICK_EDIT_MODE) | ENABLE_EXTENDED_FLAGS)) {
+            g_con_mode_orig = mode | ENABLE_EXTENDED_FLAGS;
+            g_con_mode_changed = 1;
+        }
+    }
+    CloseHandle(in);
+}
+
+static LONG WINAPI log_crash_filter(EXCEPTION_POINTERS *e) {
+    sh4rt_log_flush();
+    return g_prev_filter ? g_prev_filter(e) : EXCEPTION_CONTINUE_SEARCH;
+}
+
+static void log_abort(int sig) {
+    (void)sig;
+    sh4rt_log_flush();
+    signal(SIGABRT, SIG_DFL);
+    abort();
+}
+
+static int default_dir(char *d, size_t cap) {
+    const char *dir = getenv("ILLBLEED_SAVESTATE_DIR");
+    if (dir && *dir) { snprintf(d, cap, "%s", dir); return 0; }
+    const char *vmu = getenv("ILLBLEED_VMU");
+    if (vmu && *vmu) {
+        snprintf(d, cap, "%s", vmu);
+        char *s = strrchr(d, '\\'), *s2 = strrchr(d, '/');
+        if (s2 > s) s = s2;
+        if (s) *s = 0;
+        else snprintf(d, cap, ".");
+        return 0;
+    }
+    char exe[1024];
+    DWORD n = GetModuleFileNameA(NULL, exe, (DWORD)sizeof exe);
+    if (n == 0 || n >= sizeof exe) return -1;
+    char *s = strrchr(exe, '\\');
+    if (s) s[1] = 0;
+    else exe[0] = 0;
+    snprintf(d, cap, "%ssaves", exe);
+    CreateDirectoryA(d, NULL);
+    return 0;
+}
+
+/* stderr buffered (see the top of the file): a thread writes it out every
+ * 100 ms, so the log stays live (a play-test watcher, a hang) */
+static volatile LONG64 g_flush_max_us;   /* the longest fflush(stderr) of the flush thread since the last take */
+static volatile LONG g_flush_slow;       /* how many of them took 20 ms or more */
+static DWORD WINAPI flush_thread(LPVOID arg) {
+    (void)arg;
+    LARGE_INTEGER f, a, b;
+    QueryPerformanceFrequency(&f);
+    for (;;) {
+        Sleep(100);
+        /* fflush holds the stream lock while it writes: every fprintf(stderr) of
+         * the game waits that long (into the pipe: microseconds; into a disk file
+         * opened write-through, as play.ps1 does: up to the disk's latency) */
+        QueryPerformanceCounter(&a);
+        fflush(stderr);
+        QueryPerformanceCounter(&b);
+        LONG64 us = (LONG64)((b.QuadPart - a.QuadPart) * 1000000 / f.QuadPart);
+        if (us >= 20000) InterlockedIncrement(&g_flush_slow);
+        for (LONG64 m = g_flush_max_us; us > m; m = g_flush_max_us)
+            if (InterlockedCompareExchange64(&g_flush_max_us, us, m) == m) break;
+    }
+}
+double sh4rt_log_flush_take(unsigned *slow) {
+    if (slow) *slow = (unsigned)InterlockedExchange(&g_flush_slow, 0);
+    return (double)InterlockedExchange64(&g_flush_max_us, 0) / 1000.0;
+}
+static void (*volatile g_quit_hook)(void);
+void sh4rt_log_set_quit_hook(void (*hook)(void)) { g_quit_hook = hook; }
+/* Ctrl+C / Ctrl+Break / the console closed: the default handler's
+ * ExitProcess runs no exit handler (the settings, the display mode, the
+ * pipe's last lines, the console's quick edit mode).  The emulation thread
+ * is asked to exit() instead (it does at its next picture, ending this
+ * thread with the process); if it does not within 3 s (CTRL_CLOSE allows 5),
+ * the log is flushed (which also puts quick edit back) and the default
+ * handler ends the process.  Review round 2 N9 and round 1.
+ * The request is posted before anything that takes the stderr lock, and the
+ * fallback's flush runs on a thread of its own, waited for at most 1.5 s:
+ * with the emulation thread blocked in fprintf holding that lock, flushing
+ * first blocked the handler before the request and the fallback alike
+ * (review round 3 R3-8).  3 + 1.5 s stays inside CTRL_CLOSE's 5 s. */
+static DWORD WINAPI ctrl_flush_main(LPVOID arg) {
+    (void)arg;
+    sh4rt_log_flush();
+    return 0;
+}
+static BOOL WINAPI log_ctrl_handler(DWORD type) {
+    void (*hook)(void) = g_quit_hook;
+    if (hook && (type == CTRL_C_EVENT || type == CTRL_BREAK_EVENT || type == CTRL_CLOSE_EVENT ||
+                 type == CTRL_SHUTDOWN_EVENT)) {
+        hook();   /* lock-free (an interlocked flag) */
+        Sleep(3000);
+    }
+    HANDLE t = CreateThread(NULL, 0, ctrl_flush_main, NULL, 0, NULL);
+    if (t) {
+        WaitForSingleObject(t, 1500);
+        CloseHandle(t);
+    } else {
+        sh4rt_log_flush();
+    }
+    return FALSE;
+}
+static void log_init_target(void);
+static int log_pipe(HANDLE orig, int console);
+void sh4rt_log_init(void) {
+    log_init_target();
+    if (setvbuf(stderr, NULL, _IOFBF, 1 << 16) == 0) {
+        HANDLE t = CreateThread(NULL, 0, flush_thread, NULL, 0, NULL);
+        /* above the emulation thread: it holds the stream lock across each
+         * write-out into the pipe (microseconds), and preempted in there by
+         * other processes' threads it would hold up every fprintf(stderr)
+         * of the game meanwhile; it sleeps 100 ms between write-outs */
+        if (t) SetThreadPriority(t, THREAD_PRIORITY_HIGHEST);
+        if (t) CloseHandle(t);
+        else setvbuf(stderr, NULL, _IONBF, 0);   /* nobody to write it out: as before */
+    }
+    if (!g_prev_filter) {
+        g_prev_filter = SetUnhandledExceptionFilter(log_crash_filter);
+        signal(SIGABRT, log_abort);
+    }
+    SetConsoleCtrlHandler(log_ctrl_handler, TRUE);
+}
+
+static void log_init_target(void) {
+    const char *e = getenv("ILLBLEED_LOG");
+    if (e && (!strcmp(e, "0") || !_stricmp(e, "none") || !_stricmp(e, "off"))) return;
+    HANDLE eh = GetStdHandle(STD_ERROR_HANDLE);
+    DWORD type = eh && eh != INVALID_HANDLE_VALUE ? GetFileType(eh) : FILE_TYPE_UNKNOWN;
+    if (type == FILE_TYPE_DISK && !(e && *e)) {      /* already a file: that is the log */
+        WCHAR w[1024];
+        DWORD n = GetFinalPathNameByHandleW(eh, w, 1024, FILE_NAME_NORMALIZED);
+        if (n && n < 1024) {
+            const WCHAR *p = w;
+            if (!wcsncmp(p, L"\\\\?\\", 4)) p += 4;
+            WideCharToMultiByte(CP_ACP, 0, p, -1, g_log_path, (int)sizeof g_log_path, NULL, NULL);
+        }
+        g_path_h = eh;
+        /* written through a pipe all the same (the top of the file); on any
+         * failure stderr keeps writing to the file itself */
+        HANDLE dup = INVALID_HANDLE_VALUE;
+        const char *direct = getenv("ILLBLEED_LOG_DIRECT");   /* =1: the old direct writes, for A/B tests */
+        if (!(direct && direct[0] == '1') && DuplicateHandle(GetCurrentProcess(), eh, GetCurrentProcess(), &dup, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
+            fflush(stderr);
+            g_file = dup;
+            if (log_pipe(INVALID_HANDLE_VALUE, 0) == 0) {
+                g_path_h = dup;   /* eh was fd 2's handle: _dup2 closed it */
+            } else {
+                CloseHandle(dup);
+                g_file = INVALID_HANDLE_VALUE;
+            }
+        }
+        return;
+    }
+    if (e && *e) {
+        snprintf(g_log_path, sizeof g_log_path, "%s", e);
+    } else {
+        char d[900];
+        if (default_dir(d, sizeof d) != 0) return;
+        snprintf(g_log_path, sizeof g_log_path, "%s\\log.txt", d);
+    }
+    /* keep the previous session: log.txt -> log.prev.txt */
+    char prev[1100];
+    const char *dot = strrchr(g_log_path, '.');
+    const char *sep = strrchr(g_log_path, '\\'), *sep2 = strrchr(g_log_path, '/');
+    if (sep2 > sep) sep = sep2;
+    if (dot && (!sep || dot > sep))
+        snprintf(prev, sizeof prev, "%.*s.prev%s", (int)(dot - g_log_path), g_log_path, dot);
+    else
+        snprintf(prev, sizeof prev, "%s.prev", g_log_path);
+    MoveFileExA(g_log_path, prev, MOVEFILE_REPLACE_EXISTING);
+    g_file = CreateFileA(g_log_path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                         CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (g_file == INVALID_HANDLE_VALUE) {
+        fprintf(stderr, "[log] cannot write %s (error %lu): no log file\n", g_log_path, (unsigned long)GetLastError());
+        g_log_path[0] = 0;
+        return;
+    }
+    fflush(stderr);
+    int has_output = type == FILE_TYPE_CHAR || type == FILE_TYPE_PIPE || type == FILE_TYPE_DISK;
+    if (log_pipe(has_output ? eh : INVALID_HANDLE_VALUE, type == FILE_TYPE_CHAR) == 0) {
+        g_path_h = g_file;   /* never closed */
+        return;
+    }
+    /* no pipe: straight to the file (freopen also works when the process
+     * started without a valid fd 2) */
+    CloseHandle(g_file);
+    g_file = INVALID_HANDLE_VALUE;
+    if (!freopen(g_log_path, "ab", stderr)) { g_log_path[0] = 0; return; }
+    SetStdHandle(STD_ERROR_HANDLE, (HANDLE)_get_osfhandle(_fileno(stderr)));
+    g_path_h = (HANDLE)_get_osfhandle(_fileno(stderr));
+}
+
+/* fd 2 into a pipe that tee_thread copies to g_file and, if orig is a valid
+ * handle (a console or a launcher's pipe), to orig through the console queue.
+ * 0 on success; on failure nothing is changed but g_rd */
+static int log_pipe(HANDLE orig, int console) {
+    HANDLE wr = NULL, keep = INVALID_HANDLE_VALUE;
+    /* copied before _dup2, which closes fd 2's handle (orig) */
+    if (orig != INVALID_HANDLE_VALUE &&
+        !DuplicateHandle(GetCurrentProcess(), orig, GetCurrentProcess(), &keep, 0, FALSE, DUPLICATE_SAME_ACCESS))
+        keep = INVALID_HANDLE_VALUE;
+    /* 1 MiB: the copy thread stuck in a slow file write holds up the game's
+     * writes only once that much is waiting */
+    int fd = -1;
+    if (CreatePipe(&g_rd, &wr, NULL, 1u << 20)) {
+        fd = _open_osfhandle((intptr_t)wr, _O_WRONLY | _O_BINARY);
+        if (fd < 0) CloseHandle(wr);
+    } else {
+        g_rd = NULL;
+    }
+    if (fd < 0 || _dup2(fd, 2) != 0) {
+        if (fd >= 0) _close(fd);
+        if (g_rd) CloseHandle(g_rd);
+        g_rd = NULL;
+        if (keep != INVALID_HANDLE_VALUE) CloseHandle(keep);
+        return -1;
+    }
+    _close(fd);
+    SetStdHandle(STD_ERROR_HANDLE, (HANDLE)_get_osfhandle(2));
+    if (keep != INVALID_HANDLE_VALUE) {
+        g_orig = keep;
+        InitializeCriticalSection(&g_con_lock);
+        g_con_q = (char *)malloc(CON_QUEUE);
+        g_con_event = CreateEventA(NULL, FALSE, FALSE, NULL);
+        if (g_con_q && g_con_event) g_con_thread = CreateThread(NULL, 0, con_thread, NULL, 0, NULL);
+        if (console) console_no_quick_edit();
+    }
+    g_thread = CreateThread(NULL, 0, tee_thread, NULL, 0, NULL);
+    atexit(sh4rt_log_flush);
+    return 0;
+}
+#else
+const char *sh4rt_log_path(void) { return g_log_path[0] ? g_log_path : NULL; }
+double sh4rt_log_flush_take(unsigned *slow) { if (slow) *slow = 0; return 0.0; }
+void sh4rt_log_flush(void) {}
+void sh4rt_log_set_quit_hook(void (*hook)(void)) { (void)hook; }
+void sh4rt_log_init(void) {
+    const char *e = getenv("ILLBLEED_LOG");
+    if (e && *e && strcmp(e, "0") && strcmp(e, "none") && strcmp(e, "off"))
+        snprintf(g_log_path, sizeof g_log_path, "%s", e);   /* named only: no tee off Windows */
+}
+#endif

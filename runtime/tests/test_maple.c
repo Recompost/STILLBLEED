@@ -11,6 +11,9 @@
 #include <string.h>
 
 int vmu_unit_snapshot(int unit, uint8_t *out, long long *writes, long long *idle_vbl);   /* maple_internal.h */
+void vmu_format(uint8_t *image);                                                         /* maple_internal.h */
+#define VMU_TEST_IMAGE_SIZE (256 * 512)
+#include <time.h>   /* _tzset */
 
 static int g_fail, g_pass;
 
@@ -129,7 +132,30 @@ int main(void) {
     if (!C || sh4_mem_init(C) != 0) return 1;
     maple_init(C);
 
-    maple_cond pad = {0xFFFF & ~((1u << 2) | (1u << 3) | (1u << 6)),  /* A, Start, Left */
+    /* ---- 0: a fresh card's date is UTC in every host time zone ----
+     * The game reads the format date at boot, so a time-zone-dependent date
+     * makes guest RAM differ between players: 1.0.0's setup boot check failed
+     * outside the zone its reference was recorded in.  1000000000 is
+     * 2001-09-09 01:46:40 UTC, a Sunday (10:46 in JST, Saturday 18:46 in PDT). */
+    {
+        static const uint8_t want[8] = {0x20, 0x01, 0x09, 0x09, 0x01, 0x46, 0x40, 6};
+        static const char *zones[] = {"TZ=JST-9", "TZ=PST8PDT", "TZ=NST3:30NDT", "TZ=UTC0"};
+        static uint8_t img[VMU_TEST_IMAGE_SIZE];
+        _putenv("ILLBLEED_RTC=1000000000");
+        for (size_t z = 0; z < sizeof zones / sizeof zones[0]; z++) {
+            _putenv(zones[z]);
+            _tzset();
+            vmu_format(img);
+            char what[64];
+            snprintf(what, sizeof what, "format date, %s", zones[z]);
+            check_bytes(what, img + 255 * 512 + 0x30, want, 8);
+        }
+        _putenv("ILLBLEED_RTC=");
+        _putenv("TZ=");
+        _tzset();
+    }
+
+    maple_cond pad ={0xFFFF & ~((1u << 2) | (1u << 3) | (1u << 6)),  /* A, Start, Left */
                       0x40, 0xC0, 0x10, 0xF0, 0x80, 0x80};
     maple_set_pad_override(0, &pad);
 

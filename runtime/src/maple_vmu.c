@@ -79,6 +79,26 @@ static time_t vmu_time(void) {
     return time(NULL);
 }
 
+/* The card's calendar is UTC, like the console's own clock (hle.c's RTC and
+ * aica.c's both count UTC seconds), so the two clocks agree and the guest
+ * state never depends on the host's time zone.  1.0.0 used local time here:
+ * a fresh card's format date then differed by time zone, the game reads it at
+ * boot, and setup's boot check failed for players in other time zones. */
+static int vmu_tm(time_t t, struct tm *out) {
+#ifdef _WIN32
+    return gmtime_s(out, &t) == 0;
+#else
+    return gmtime_r(&t, out) != NULL;
+#endif
+}
+static time_t vmu_mktime(struct tm *t) {
+    t->tm_isdst = 0;
+#ifdef _WIN32
+    return _mkgmtime(t);
+#else
+    return timegm(t);
+#endif
+}
 static void vmu_put16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
 static uint8_t vmu_bcd(int v) { return (uint8_t)(((v / 10) << 4) | (v % 10)); }
 
@@ -88,7 +108,8 @@ void vmu_format(uint8_t *img) {
     uint8_t *sys = img + SYS_BLOCK * VMU_BLOCK_SIZE;
     memset(sys, 0x55, 16);
     time_t now = vmu_time();
-    struct tm *t = localtime(&now);
+    struct tm tmv;
+    struct tm *t = vmu_tm(now, &tmv) ? &tmv : NULL;
     if (t) {
         int year = t->tm_year + 1900;
         sys[0x30] = vmu_bcd(year / 100);
@@ -242,9 +263,7 @@ static void location(const maple_req *rq, unsigned *pt, unsigned *phase, unsigne
 
 static void clock_now(const vmu_unit *v, struct tm *out) {
     time_t now = vmu_time() + (time_t)v->clock_offset;
-    struct tm *t = localtime(&now);
-    if (t) *out = *t;
-    else memset(out, 0, sizeof *out);
+    if (!vmu_tm(now, out)) memset(out, 0, sizeof *out);
 }
 
 static void storage(vmu_unit *v, const maple_req *rq, maple_resp *rs) {
@@ -373,8 +392,7 @@ static void clock_fn(vmu_unit *v, const maple_req *rq, maple_resp *rs) {
             t.tm_hour = b[4];
             t.tm_min = b[5];
             t.tm_sec = b[6];
-            t.tm_isdst = -1;
-            time_t set = mktime(&t);
+            time_t set = vmu_mktime(&t);
             if (set != (time_t)-1) v->clock_offset = (long long)(set - vmu_time());
         }
         rs->code = MAPLE_RES_OK;

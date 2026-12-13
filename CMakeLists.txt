@@ -394,6 +394,15 @@ if(NOT SH4RT_TESTS_ONLY)
     add_test(NAME golden_boot_to_gameplay
              COMMAND "${ILLBLEED_PYTHON}" -I "${CMAKE_SOURCE_DIR}/tools/golden.py" --exe $<TARGET_FILE:illbleed>)
     set_tests_properties(golden_boot_to_gameplay PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
+    # the same hashes in other time zones (east, west and a half-hour zone):
+    # the guest must never see the host's zone (1.0.0's setup boot check
+    # failed for players outside the zone its reference was recorded in)
+    foreach(tz "JST-9" "PST8PDT" "NST3:30NDT")
+      string(REGEX REPLACE "[^A-Za-z0-9]" "_" tzname "${tz}")
+      add_test(NAME golden_tz_${tzname}
+               COMMAND "${ILLBLEED_PYTHON}" -I "${CMAKE_SOURCE_DIR}/tools/golden.py" --exe $<TARGET_FILE:illbleed>)
+      set_tests_properties(golden_tz_${tzname} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600 ENVIRONMENT "TZ=${tz}")
+    endforeach()
     # every config/extra_functions.txt entry is in GEN_DIR's functions.txt,
     # so none of the run-time-found routines falls back to the interpreter
     add_test(NAME extra_functions_translated

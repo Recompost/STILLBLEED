@@ -2,6 +2,16 @@
 
 STILLBLEED's releases, newest first. Version numbers are the git tags.
 
+## v1.0.1 (2026-12-13)
+
+### Fixes
+- **Setup failed for most players** with "the built game does not behave like the reference build", even though their game had built correctly. The game's virtual memory card used the PC's local time, while the console's own clock uses UTC; a fresh card's date therefore depended on your time zone, the game reads it while booting, and setup's start-up check only passed in one time zone. The memory card now uses UTC like the console clock, so the game behaves the same everywhere. Thanks to the players who sent their setup logs through RecompLauncher.
+
+### Tests
+- The memory card's date is checked byte for byte in four time zones, and the whole-game golden route also runs in three other time zones.
+
+### Documentation
+- README: the disclaimer's bold text no longer breaks across a line, which some sites (RecompLauncher) showed as literal asterisks.
 ## v1.0.0 (2026-12-11)
 
 The first public release. *Illbleed* (USA) runs natively on Windows, built on

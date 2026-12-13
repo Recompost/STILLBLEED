@@ -12,11 +12,11 @@ recommended.
 > **Unofficial fan project.** STILLBLEED is not affiliated with or endorsed by
 > SEGA, Crazy Games or any other rights holder. **No game data is included**:
 > you need your own legally owned copy of *Illbleed* (USA). "Illbleed" and all
-> other trademarks belong to their owners. It is provided **as is, without
-> warranty of any kind: use it at your own risk**. See
+> other trademarks belong to their owners. It is provided
+> **as is, without warranty of any kind: use it at your own risk**. See
 > [DISCLAIMER.md](DISCLAIMER.md).
 
-Current version: **v1.0.0** (see [CHANGELOG.md](CHANGELOG.md)).
+Current version: **v1.0.1** (see [CHANGELOG.md](CHANGELOG.md)).
 
 **Machine-crafted, human-tuned.** STILLBLEED was built with AI doing the
 translation and the engineering, and a person testing it on a real Dreamcast

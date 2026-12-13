@@ -16,7 +16,7 @@ recommended.
 > **as is, without warranty of any kind: use it at your own risk**. See
 > [DISCLAIMER.md](DISCLAIMER.md).
 
-Current version: **v1.0.1** (see [CHANGELOG.md](CHANGELOG.md)).
+Current version: **v1.0.2** (see [CHANGELOG.md](CHANGELOG.md)).
 
 **Machine-crafted, human-tuned.** STILLBLEED was built with AI doing the
 translation and the engineering, and a person testing it on a real Dreamcast

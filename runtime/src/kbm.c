@@ -158,8 +158,10 @@ static int g_raw_registered;
  * HM10A: 69.4 ms, "Waiting/Executive at ntdll+0x1664c7" = the ioctl's
  * return; with the console host suspended a call waits as long as the
  * suspension, timing.md).  The window does not change while the process
- * runs (it never calls FreeConsole / AllocConsole), so it is asked once,
- * at start-up (kbm_console_window_init) or else at the first poll. */
+ * runs (main.c may call FreeConsole, but only first thing in main, before
+ * this is asked; never AllocConsole), so it is asked once, at start-up
+ * (kbm_console_window_init) or else at the first poll; NULL when there is
+ * no console. */
 static HWND g_con_hwnd;
 static int g_con_hwnd_known;
 void kbm_console_window_init(void) {

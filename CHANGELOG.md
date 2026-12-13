@@ -2,6 +2,11 @@
 
 STILLBLEED's releases, newest first. Version numbers are the git tags.
 
+## v1.0.2 (2026-12-13)
+
+### Fixes
+- **No console window beside the game when RecompLauncher starts it.** The launcher (and double-clicking game\illbleed.exe) opened a console window next to the game, and closing it ended the game. The game now closes a console window that was made for it alone. Run from a terminal, it still shows its log there; STILLBLEED.exe and the shortcuts never opened one.
+
 ## v1.0.1 (2026-12-13)
 
 ### Fixes

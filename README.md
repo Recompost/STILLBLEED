@@ -12,11 +12,10 @@ recommended.
 > **Unofficial fan project.** STILLBLEED is not affiliated with or endorsed by
 > SEGA, Crazy Games or any other rights holder. **No game data is included**:
 > you need your own legally owned copy of *Illbleed* (USA). "Illbleed" and all
-> other trademarks belong to their owners. It is provided
-> **as is, without warranty of any kind: use it at your own risk**. See
-> [DISCLAIMER.md](DISCLAIMER.md).
+> other trademarks belong to their owners. It is provided **as is, without warranty of any kind: use it at your own risk**.
+> See [DISCLAIMER.md](DISCLAIMER.md).
 
-Current version: **v1.0.2** (see [CHANGELOG.md](CHANGELOG.md)).
+Current version: **v1.1.0** (see [CHANGELOG.md](CHANGELOG.md)).
 
 **Machine-crafted, human-tuned.** STILLBLEED was built with AI doing the
 translation and the engineering, and a person testing it on a real Dreamcast
@@ -242,12 +241,28 @@ To build from source with the developer tools instead, see
 
 ## Settings
 
-Press **F1**, or **Back** (View) on the controller, to open the **Settings**
-screen. Back opens it as soon as you press it (only while the game window is
-in front; the controller still plays the game when another window is). If you
+### Quick menu
+
+Press **Back** (View) on the controller, or **Esc** on the keyboard, during
+play to open the **quick menu** over the paused game: Resume, Quick save,
+Quick load (your quick saves with a picture, the time and the area; A on the
+row, then A again, loads the latest), Brightness and Volume, Camera / movement
+switches, All settings, Bug report, Controls, Title screen and Quit game. B or
+Esc closes it (an open column first), Back closes it from anywhere, and a
+click on the game beside it closes it too; mouse and touch work as well.
+Back opens it as soon as you press it (only while the game window is in
+front; the controller still plays the game when another window is). If you
 press another button while still holding Back, it was a Back+button shortcut
-(Steam Input, Windows): Settings closes again at once and the shortcut works
-as before. **F1**, **Esc**, **Back** or **B** closes it. Its sections are tabs
+(Steam Input, Windows): the menu closes again at once and the shortcut works
+as before. Settings > Controls has an optional **Quick save / load: Back + RB
+/ LB** chord (off by default).
+
+### Settings screen
+
+Press **F1**, or **All settings** in the quick menu, to open the **Settings**
+screen (over the start screen, **Back** opens it too). **F1**, **Esc**,
+**Back** or **B** closes it; opened from the quick menu, B and Esc go back
+to the quick menu. Its sections are tabs
 across the top: **LB / RB** (or **Shift+Tab / Tab**, or a click) go to the
 tab on the left / right; Up / Down on the D-pad or left stick pick an option,
 Left / Right change it, and A (or the mouse) selects. **Quit game** is in the
@@ -358,7 +373,8 @@ closes. The full list of options is in
 | Left stick in the bonus minigame (after a clear) | also the D-pad, 8 directions (the minigame reads only the D-pad; Enhanced; Settings > Controls > Movement) |
 | Right stick | camera (when the right-stick camera is on) |
 | Right stick clicked in (R3) | re-centre the camera, as L does |
-| Back (View), pressed on its own | open / close Settings |
+| Back (View), pressed on its own | open / close the quick menu (over the start screen: Settings) |
+| Back + RB / Back + LB | quick save / quick load, with that option on (Settings > Controls; off by default) |
 | Hold A+B+X+Y, then press Start | soft reset: back to the title screen (the Dreamcast's own reset). During the opening movies, the title logo and PRESS START BUTTON it closes STILLBLEED instead, as the Dreamcast went back to its own menu there; Settings > Title screen does the reset for you and only where it goes to the title |
 
 Buttons can be remapped under Settings > Controls. In the game, R switches to
@@ -400,7 +416,7 @@ pointer is just hidden).
 | Mouse wheel on the map | zoom in / out (with the map zoom on) |
 | Move the mouse on the map | scroll the map (as the stick does, following the mouse; mouse sensitivity sets the speed) |
 | Right mouse button on the map or VISITOR STATUS | back: closes the map, leaves VISITOR STATUS or its page (B); the other mouse buttons do nothing there |
-| Esc, P | Start: VISITOR STATUS (items, character, map); the title screen's PRESS START BUTTON also takes Enter and the left mouse button |
+| P | Start: VISITOR STATUS (items, character, map); the title screen's PRESS START BUTTON also takes Enter and the left mouse button |
 | Arrow keys | D-pad: camera mode in third person, menus |
 
 Every one of these can be rebound under Settings > Controls > Keyboard and
@@ -416,7 +432,7 @@ Everywhere else they are unchanged.
 | Key | Action |
 |---|---|
 | **F1** | Settings screen |
-| **Esc** | close the Settings screen; in a window, let the mouse go |
+| **Esc** | open / close the quick menu (it no longer acts as Start; P does); close the Settings screen; in a window, let the mouse go |
 | **F5** | quick save (a save state of the whole game); with quick saves on (Settings > Saves; on in Enhanced, off in Original) |
 | **F9** | quick load; with quick saves on |
 | **Shift+F9** | load an older quick save: each F5 keeps the previous five quick saves as backups; press Shift+F9 again to go further back; with quick saves on |
@@ -518,8 +534,10 @@ Installed apps entry then point to the old place (start the release's
 The log is always written, however the game is started (from a launcher, a
 shortcut or a console): `saves\log.txt`, and the console or launcher still
 shows the same lines. `ILLBLEED_LOG=<file>` writes it elsewhere and
-`ILLBLEED_LOG=0` turns it off; when the error output is already redirected to a
-file (`illbleed.exe 2> log.txt`, `tools/play.ps1`), that file is the log.
+`ILLBLEED_LOG=0` turns it off. When the error output is redirected to a file
+(`illbleed.exe 2> out.txt`, or a launcher that captures it), that file gets the
+same lines as `saves\log.txt`; redirected to the log file itself
+(`tools/play.ps1`), that file is the log.
 Developers can still pass paths: `illbleed.exe <1ST_READ.BIN> [disc.gdi]`, or
 set `ILLBLEED_GDI`, `ILLBLEED_INI`, `ILLBLEED_VMU` and `ILLBLEED_SAVESTATE_DIR`
 (the log and the quick saves follow `ILLBLEED_SAVESTATE_DIR`, else the folder of

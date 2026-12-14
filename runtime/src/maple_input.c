@@ -8,8 +8,8 @@
  *   Xbox pad                   Dreamcast           Keyboard / mouse
  *   A / B / X / Y              A / B / X / Y       E Enter / Q Backspace / Space / Tab M
  *   -                          A exploring, X in a fight   Mouse1 (context, kbm_combat_from)
- *   Start                      Start               Esc / P
- *   Back (View)                - (host shortcut: Settings; padcombo.h)
+ *   Start                      Start               P (Esc: the quick menu)
+ *   Back (View)                - (host shortcut: the quick menu; padcombo.h)
  *   D-pad                      D-pad               arrow keys
  *   left stick                 analog stick        W A S D (full tilt; LShift held: walk)
  *                              (also the D-pad in the bonus minigame: minigame.h)
@@ -512,7 +512,7 @@ static int g_script_hp_on;
 
 int maple_input_script_hostpad(host_pad *out) {
     static const struct { uint32_t ins; uint16_t xi; } m[] = {
-        {INS_BACK, 0x0020}, {INS_RS, 0x0080}, {INS_START, 0x0010}, {INS_A, 0x1000}, {INS_B, 0x2000}, {INS_X, 0x4000},
+        {INS_BACK, 0x0020}, {INS_RS, 0x0080}, {INS_LB, 0x0100}, {INS_RB, 0x0200}, {INS_START, 0x0010}, {INS_A, 0x1000}, {INS_B, 0x2000}, {INS_X, 0x4000},
         {INS_Y, 0x8000}, {INS_UP, 0x0001}, {INS_DOWN, 0x0002}, {INS_LEFT, 0x0004}, {INS_RIGHT, 0x0008}};
     memset(out, 0, sizeof *out);
     if (!g_script_hp_on || g_script.done) return 0;

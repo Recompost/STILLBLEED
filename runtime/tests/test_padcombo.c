@@ -377,10 +377,58 @@ static void script_back(void) {
     CHECK(ins_step(&s, 11, NULL, NULL, &p));
     CHECK_EQ(p.buttons, INS_RS | INS_BACK);
     ins_free(&s);
+    /* LB / RB: the host pad's shoulders (the quick save chord), not the game's L / R */
+    memset(&s, 0, sizeof s);
+    char text3[] = "0 BACK+RB 4\n10 BACK+LB 4\n";
+    CHECK_EQ(ins_parse(&s, text3, err, sizeof err), 0);
+    CHECK(ins_step(&s, 2, NULL, NULL, &p));
+    CHECK_EQ(p.buttons, INS_BACK | INS_RB);
+    CHECK_EQ(p.rt, 0);
+    CHECK(ins_step(&s, 11, NULL, NULL, &p));
+    CHECK_EQ(p.buttons, INS_BACK | INS_LB);
+    CHECK_EQ(p.lt, 0);
+    ins_free(&s);
+}
+
+/* the quick save / load chord (padc_quick_chord): Back + RB alone saves,
+ * Back + LB alone loads, at the reading where padc_step says PADC_CHORD;
+ * anything else held as well is an ordinary chord */
+static void quick_chord(void) {
+    CHECK_EQ(padc_quick_chord(BACK | RB, 0, 0), PADC_QSAVE);
+    CHECK_EQ(padc_quick_chord(BACK | LB, 0, 0), PADC_QLOAD);
+    CHECK_EQ(padc_quick_chord(BACK | LB | RB, 0, 0), PADC_NONE);
+    CHECK_EQ(padc_quick_chord(BACK | RB | A, 0, 0), PADC_NONE);
+    CHECK_EQ(padc_quick_chord(BACK | RB, 200, 0), PADC_NONE);   /* a trigger too */
+    CHECK_EQ(padc_quick_chord(BACK | LB, 0, 200), PADC_NONE);
+    CHECK_EQ(padc_quick_chord(BACK | RB, PADC_TRIG_OTHER, 0), PADC_QSAVE);   /* a resting trigger is not pressed */
+    CHECK_EQ(padc_quick_chord(RB, 0, 0), PADC_NONE);            /* no Back: the game's R */
+    CHECK_EQ(padc_quick_chord(BACK, 0, 0), PADC_NONE);
+    /* in sequence: Back opens (the quick menu), RB joins: the chord, saved once */
+    padc_state s;
+    memset(&s, 0, sizeof s);
+    int saves = 0;
+    uint16_t seq[] = {BACK, BACK, BACK | RB, BACK | RB, BACK, 0, BACK, BACK | LB, 0};
+    int kinds[3] = {0, 0, 0};
+    for (size_t i = 0; i < sizeof seq / sizeof seq[0]; i++) {
+        int r = padc_step(&s, seq[i], 0, 0);
+        if (r == PADC_CHORD) {
+            int q = padc_quick_chord(seq[i], 0, 0);
+            kinds[q]++;
+            saves += q == PADC_QSAVE;
+        }
+    }
+    CHECK_EQ(saves, 1);
+    CHECK_EQ(kinds[PADC_QSAVE], 1);
+    CHECK_EQ(kinds[PADC_QLOAD], 1);
+    /* RB already held when Back goes down: no menu, no chord, no save */
+    memset(&s, 0, sizeof s);
+    CHECK_EQ(hold(&s, RB, 0, 0, 3), 0);
+    CHECK_EQ(hold(&s, RB | BACK, 0, 0, 3), 0);
 }
 
 int main(void) {
     state_machine();
+    quick_chord();
     l_filter();
     disconnect();
     r3_click();

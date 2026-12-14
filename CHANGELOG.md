@@ -2,6 +2,36 @@
 
 STILLBLEED's releases, newest first. Version numbers are the git tags.
 
+## v1.1.0 (2026-12-14)
+The handheld update: a quick menu on Back (and Esc) with quick save, quick load with pictures, brightness, volume and the camera switches; Illbleed's own menu sounds; menus readable and tappable on handheld screens; a lighter Auto resolution on integrated GPUs; fewer hitches with Vulkan; and settings that are no longer lost when the game is closed unusually.
+
+### New
+- **Quick menu.** Press Back on the controller (Esc on the keyboard) to pause and open a menu at the side of the screen. It has:
+  - Resume, then Quick save and Quick load;
+  - Brightness and Volume;
+  - the camera and movement switches;
+  - All settings, Bug report and Controls;
+  - Title screen and Quit.
+  F1 still opens the full Settings. Mouse and touch work too.
+- **Quick load with pictures.** Each quick save now keeps a small picture of where you were, the area and how long ago. In the quick menu, A on Quick load loads the latest (press A again to confirm); Right shows the older ones to pick from.
+- **Menu sounds,** using Illbleed's own sounds, read from your disc. They play only in menus, never during play. On in Enhanced, off in Original; switch them in Settings > Audio > Menu sounds.
+- **Optional controller shortcuts:** Back + RB quick saves, Back + LB quick loads. Off by default; Settings > Controls.
+- **Keyboard:** Esc now opens the quick menu; P is Start.
+
+### Fixes
+- **Settings are no longer lost** when the game is closed unusually (the console window closed, a crash, Windows shutting down). They're saved a second after each change. A failed save is reported on screen.
+- **Fewer hitches with Vulkan:**
+  - when entering new areas;
+  - the first time anti-aliasing is needed in a scene;
+  - in busy scenes with many see-through layers at high resolutions.
+- **Smoother on handhelds and laptops without a graphics card.** With Internal resolution on Auto, integrated graphics now get a slightly lower resolution: 2x instead of 3x on a 1080p screen. PCs with a graphics card are unchanged.
+- **Menus on handheld screens:** the smallest text is larger on screens under about 880 pixels high, and taps work as clicks.
+- **The software renderer no longer freezes** on rare far-off shapes.
+- **The mouse pointer stays hidden** after F5, F9 or F12 while you play with a controller.
+- **`saves\log.txt` is always written,** including when a launcher captures the game's output.
+- **Better crash reports:** a crash now records where it happened in `saves\log.txt` and a crash file beside it, so bug reports can pin it down.
+- README: fixed stray `**` showing on RecompLauncher's page.
+
 ## v1.0.2 (2026-12-13)
 
 ### Fixes

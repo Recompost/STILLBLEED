@@ -570,14 +570,18 @@ static void profile_interval(LARGE_INTEGER now) {
             double fl = sh4rt_log_flush_take(&sl);
             if (fl > g_flush_max) g_flush_max = fl;
             g_flush_slow += sl;
-            fprintf(stderr, "[stallwatch] vblank %llu: %.1f ms work (render %.1f = gpu wait %.1f + list %.1f + rest, "
+            fprintf(stderr, "[stallwatch] vblank %llu: %.1f ms work (render %.1f = gpu wait %.1f + list %.1f + pipelines %.1f + "
+                            "GPU memory %.1f + texture copies %.1f + rest, "
                             "gpu time %.1f (longest %.1f); disc %.1f, aica %.1f, vblank %.1f, "
                             "pad %.1f, statistics lines %.1f, SH-4 and the rest %.1f; ran %.0f%%, thread kernel %.0f "
-                            "user %.0f ms, %u page faults; longest stderr write-out %.1f ms this period) | %s\n",
+                            "user %.0f ms, %u page faults; longest stderr write-out %.1f ms this period; %u texture decodes, %u uploads, "
+                            "%u GPU allocations, %u GPU images freed, %u pipelines) | %s\n",
                     (unsigned long long)g_vblanks, work, part[HOSTPROF_RENDER], part[HOSTPROF_GPU], part[HOSTPROF_RLIST],
+                    part[HOSTPROF_VK_PIPE], part[HOSTPROF_VK_MEM], part[HOSTPROF_VK_TEX],
                     gpu_ms, gpu_ms_max, part[HOSTPROF_GD], part[HOSTPROF_AICA],
                     part[HOSTPROF_VBLANK], part[HOSTPROF_INPUT], part[HOSTPROF_LOG], rest_of(part, work), g_last_run,
-                    kern_ms, user_ms, pf_d, g_flush_max, sw);
+                    kern_ms, user_ms, pf_d, g_flush_max, g_cnt[HOSTCNT_TEX_DECODE], g_cnt[HOSTCNT_TEX_UPLOAD],
+                    g_cnt[HOSTCNT_GPU_REALLOC], g_cnt[HOSTCNT_GPU_FREE], g_cnt[HOSTCNT_PIPELINE], sw);
         }
     }
     if (g_stall_log > 0 && work > g_stall_log)
@@ -585,12 +589,12 @@ static void profile_interval(LARGE_INTEGER now) {
                         "gpu time %.1f, longest %.1f; "
                         "disc %.1f, aica %.1f, vblank %.1f, pad %.1f, statistics lines %.1f, other %.1f; ran %.0f%%) | "
                         "%u texture decodes, "
-                        "%u uploads, %u GPU reallocations, %u pipelines\n",
+                        "%u uploads, %u GPU allocations, %u GPU images freed, %u pipelines\n",
                 (unsigned long long)g_vblanks, work, part[HOSTPROF_RENDER], part[HOSTPROF_RLIST], part[HOSTPROF_GPU],
                 gpu_ms, gpu_ms_max,
                 part[HOSTPROF_GD], part[HOSTPROF_AICA], part[HOSTPROF_VBLANK], part[HOSTPROF_INPUT], part[HOSTPROF_LOG],
                 rest_of(part, work), g_last_run, g_cnt[HOSTCNT_TEX_DECODE],
-                g_cnt[HOSTCNT_TEX_UPLOAD], g_cnt[HOSTCNT_GPU_REALLOC], g_cnt[HOSTCNT_PIPELINE]);
+                g_cnt[HOSTCNT_TEX_UPLOAD], g_cnt[HOSTCNT_GPU_REALLOC], g_cnt[HOSTCNT_GPU_FREE], g_cnt[HOSTCNT_PIPELINE]);
     memset(g_cnt, 0, sizeof g_cnt);
     uint64_t ur = 0, dr = 0;
     uint32_t fill = 0;
@@ -681,8 +685,24 @@ static void wait_until(int64_t until) {
 void sampler_reset(void);   /* sampler.c */
 static uint64_t g_exit_after, g_vb_local;   /* ILLBLEED_EXIT_AFTER_VBLANKS: exit after that many vblanks of this process */
 
+/* ILLBLEED_TEST_CRASH_AT=<vblank>: an access violation there (tests the
+ * crash report, logfile.c: the [crash] line and the minidump) */
+static void test_crash(void) {
+    static int64_t at = -2;
+    static uint64_t vblank;
+    vblank++;
+    if (at == -2) {
+        const char *e = getenv("ILLBLEED_TEST_CRASH_AT");
+        at = e && *e ? (int64_t)strtoull(e, NULL, 10) : -1;
+    }
+    if (at < 0 || vblank < (uint64_t)at) return;
+    fprintf(stderr, "[spg] test: a crash at vblank %llu (ILLBLEED_TEST_CRASH_AT)\n", (unsigned long long)vblank);
+    *(volatile int *)(uintptr_t)16 = 1;
+}
+
 static void pace_and_stats(sh4_ctx *c) {
     sample_pr(c->pr);
+    test_crash();
     if (g_exit_after && ++g_vb_local >= g_exit_after) {
         fprintf(stderr, "[spg] exit after %llu vblanks (ILLBLEED_EXIT_AFTER_VBLANKS)\n", (unsigned long long)g_vb_local);
         fflush(NULL);

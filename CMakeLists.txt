@@ -414,6 +414,12 @@ if(NOT SH4RT_TESTS_ONLY)
              COMMAND "${ILLBLEED_PYTHON}" -I "${CMAKE_SOURCE_DIR}/tools/savestate_roundtrip.py"
                      --exe $<TARGET_FILE:illbleed> --at 150,960 --hash 1100)
     set_tests_properties(savestate_roundtrip PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
+    # the quick menu's Quick save / Quick load are F5 / F9: same safe point, same
+    # hashes after loading either save (tools/quickmenu_equiv.py; SKIPs likewise)
+    add_test(NAME quickmenu_equiv
+             COMMAND "${ILLBLEED_PYTHON}" -I "${CMAKE_SOURCE_DIR}/tools/quickmenu_equiv.py"
+                     --exe $<TARGET_FILE:illbleed>)
+    set_tests_properties(quickmenu_equiv PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 900)
     # ILLBLEED_WINDOW=0 opens no window and changes no display mode even with
     # exclusive fullscreen requested (tools/headless_check.py; SKIPs likewise)
     if(WIN32)
@@ -421,6 +427,25 @@ if(NOT SH4RT_TESTS_ONLY)
                COMMAND "${ILLBLEED_PYTHON}" -I "${CMAKE_SOURCE_DIR}/tools/headless_check.py"
                        $<TARGET_FILE:illbleed> "${CMAKE_SOURCE_DIR}/extracted/files/1ST_READ.BIN")
       set_tests_properties(headless_no_window PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
+      # settings saved on every way out: the first-launch answer, Quit, exit()
+      # with Settings open, Ctrl+Break, a killed process (the autosave), an
+      # unwritable path (tools/settings_exit_check.py; SKIPs likewise)
+      add_test(NAME settings_exit
+               COMMAND "${ILLBLEED_PYTHON}" -I "${CMAKE_SOURCE_DIR}/tools/settings_exit_check.py"
+                       --exe $<TARGET_FILE:illbleed>)
+      set_tests_properties(settings_exit PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 900)
+      # a crash leaves its address, stack and a minidump in the log
+      # (tools/crash_report_check.py, ILLBLEED_TEST_CRASH_AT; SKIPs likewise)
+      add_test(NAME crash_report
+               COMMAND "${ILLBLEED_PYTHON}" -I "${CMAKE_SOURCE_DIR}/tools/crash_report_check.py"
+                       --exe $<TARGET_FILE:illbleed>)
+      set_tests_properties(crash_report PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
+      # a touch screen's tap works as a click in the menus (the first-launch
+      # question, a Settings row, Close; tools/touch_tap_check.py; SKIPs likewise)
+      add_test(NAME touch_tap
+               COMMAND "${ILLBLEED_PYTHON}" -I "${CMAKE_SOURCE_DIR}/tools/touch_tap_check.py"
+                       --exe $<TARGET_FILE:illbleed>)
+      set_tests_properties(touch_tap PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
       # two memory cards: the game's save screen offers card B1 and saving to
       # it writes vmu_b1.bin (tools/vmucards_check.py; SKIPs likewise)
       add_test(NAME vmucards_save_b1
@@ -670,6 +695,12 @@ add_executable(test_aica runtime/tests/test_aica.c runtime/tests/stub_funcs.c)
 target_link_libraries(test_aica PRIVATE sh4rt)
 add_test(NAME test_aica COMMAND test_aica "${CMAKE_SOURCE_DIR}/extracted/files/AMAZON/MANATEE.DRV")
 set_tests_properties(test_aica PROPERTIES SKIP_RETURN_CODE 77)
+# menu sounds (ui_sound.h): the built-in set, the mix, the volume, the off
+# setting, the SAMPLE.MLT parser (the player's file when there is one)
+add_executable(test_ui_sound runtime/tests/test_ui_sound.c runtime/tests/stub_funcs.c)
+target_include_directories(test_ui_sound PRIVATE runtime/src)
+target_link_libraries(test_ui_sound PRIVATE sh4rt)
+add_test(NAME test_ui_sound COMMAND test_ui_sound "${CMAKE_SOURCE_DIR}/extracted/files/AMAZON/SAMPLE.MLT")
 
 # ---- PowerVR2: TA decoder, render list, software rasteriser, framebuffer/scan-out ----
 add_executable(test_ta runtime/tests/test_ta.c runtime/tests/stub_funcs.c)
@@ -719,7 +750,7 @@ endif()   # NOT SH4RT_PREBUILT
 # like check host-input and window behaviour that these variables turn off,
 # and set what they need themselves (test_maple, test_aica).
 set(ILLBLEED_HEADLESS_ENV "ILLBLEED_WINDOW=0;ILLBLEED_HOST_INPUT=0;ILLBLEED_AUDIO=null")
-foreach(_t golden_boot_to_gameplay savestate_roundtrip headless_no_window vmucards_save_b1 test_gdfs)
+foreach(_t golden_boot_to_gameplay savestate_roundtrip quickmenu_equiv headless_no_window vmucards_save_b1 test_gdfs)
   if(TEST ${_t})
     set_property(TEST ${_t} APPEND PROPERTY ENVIRONMENT ${ILLBLEED_HEADLESS_ENV})
   endif()

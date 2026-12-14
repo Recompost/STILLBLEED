@@ -22,6 +22,12 @@ int padc_step(padc_state *s, uint16_t xi, uint8_t lt, uint8_t rt) {
     return r;
 }
 
+int padc_quick_chord(uint16_t xi, uint8_t lt, uint8_t rt) {
+    if (!(xi & PADC_XI_BACK) || lt > PADC_TRIG_OTHER || rt > PADC_TRIG_OTHER) return PADC_NONE;
+    uint16_t o = (uint16_t)(xi & ~PADC_XI_BACK);
+    return o == PADC_XI_RB ? PADC_QSAVE : o == PADC_XI_LB ? PADC_QLOAD : PADC_NONE;
+}
+
 void padc_disconnected(padc_state *s) {
     /* as if Back were held in a chord: a Back still down when the pad comes
      * back is not a fresh press, and its release does nothing */

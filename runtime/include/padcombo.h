@@ -3,12 +3,14 @@
  * two host shortcuts (padcombo.c, no host calls: unit-tested by
  * runtime/tests/test_padcombo.c):
  *
- *  - Back pressed alone opens the Settings screen (or closes the open menu)
+ *  - Back pressed alone opens the quick menu (1.1.0; before, the Settings
+ *    screen) or closes the open menu
  *    at once, on the PRESS (v0.7.15: on the release it felt laggy).  If
  *    another button or trigger goes down while that Back is still held, the
  *    press was a chord after all (Steam Input, Windows' own controller
- *    shortcuts, Back + L): PADC_CHORD, and the overlay closes the Settings
- *    screen it just opened, with no side effects, and lets the chord through.
+ *    shortcuts, Back + L): PADC_CHORD, and the overlay closes the menu it
+ *    just opened, with no side effects, and lets the chord through (Back +
+ *    RB / LB: a quick save / load when pad_quick_chord is on; padc_quick_chord).
  *    Back pressed with another button already held opens nothing.  The
  *    release does nothing, so a held Back never re-opens anything.
  *  (Until v0.7.28 Back held + L five times toggled developer mode; that is
@@ -35,6 +37,7 @@ extern "C" {
 
 #define PADC_XI_BACK     0x0020u   /* XINPUT_GAMEPAD_BACK */
 #define PADC_XI_LB       0x0100u   /* XINPUT_GAMEPAD_LEFT_SHOULDER */
+#define PADC_XI_RB       0x0200u   /* XINPUT_GAMEPAD_RIGHT_SHOULDER */
 #define PADC_XI_RS       0x0080u   /* XINPUT_GAMEPAD_RIGHT_THUMB (R3) */
 #define PADC_TRIG_OTHER  30        /* a trigger past this while Back is held is "another button"
                                       (XINPUT_GAMEPAD_TRIGGER_THRESHOLD); sticks never count */
@@ -51,6 +54,15 @@ typedef struct {
  * then goes down while that Back is still held (once per hold), else
  * PADC_NONE. */
 int padc_step(padc_state *s, uint16_t xi, uint8_t lt, uint8_t rt);
+/* The quick save / load chord (hostopt pad_quick_chord, off by default):
+ * called with the reading that made padc_step return PADC_CHORD.  Back + RB
+ * alone (Back pressed first, so the clean Back press has opened the quick
+ * menu, which the chord closes again) is PADC_QSAVE, Back + LB alone
+ * PADC_QLOAD; anything else held with them (a trigger, a face button, both
+ * shoulders) is an ordinary chord (PADC_NONE).  Steam Input's own chords use
+ * the Steam / guide button, never Back + a shoulder alone. */
+enum { PADC_QSAVE = 1, PADC_QLOAD = 2 };
+int padc_quick_chord(uint16_t xi, uint8_t lt, uint8_t rt);
 /* The pad is gone (unplugged, battery, XInput failed): forget what was held
  * without acting.  A Back still held when it comes back is not a fresh press:
  * it has to be released first. */

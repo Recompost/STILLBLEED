@@ -18,7 +18,7 @@ body:
     attributes:
       label: STILLBLEED version
       description: The version from the bug report (report.txt "Version") or the release name.
-      placeholder: v1.0.2
+      placeholder: v1.1.0
     validations:
       required: true
   - type: dropdown

@@ -728,13 +728,14 @@ def stage_padback(exe, tmp, res, gstate):
     """The pad's Back (v0.7.13; on the press since v0.7.15), through the input
     script's BACK (the host pad's Back: never sent to the game; the overlay's
     shortcuts see it with 60 vblanks a second as their clock): a clean press
-    opens Settings at once, on the press, and holding it opens nothing more;
-    a second press closes it; B closes it too; Back+B is a chord: the
-    Settings screen the press opened closes again at once and the B reaches
-    the game; Back + L (five times, fast or slow) is a chord like any other:
-    Settings closes again, developer mode does not change (v0.7.28: the
+    opens the quick menu (1.1.0; Settings before) at once, on the press, and
+    holding it opens nothing more; a second press closes it; B closes it too;
+    Back+B is a chord: the menu the press opened closes again at once and the
+    B reaches the game; Back + L (five times, fast or slow) is a chord like any
+    other: the menu closes again, developer mode does not change (v0.7.28: the
     Back + L x5 toggle is gone; Settings > Help has the switch), and none of
-    those L presses reaches the game."""
+    those L presses reaches the game.  Back + RB with the quick save chord off
+    (pad_quick_chord, the default) is a chord like any other: no quick save."""
     d = os.path.join(tmp, 'padback')
     os.makedirs(d, exist_ok=True)
     ini = os.path.join(d, 'illbleed.ini')
@@ -749,11 +750,12 @@ def stage_padback(exe, tmp, res, gstate):
             'log b closes\n0 BACK 6\nwait 30\n0 B 4\nwait 60\n'
             'log back chord\n0 BACK 14\n4 B 4\nwait 60\n'
             'log back l\n0 BACK 60\n' + five + 'wait 90\n'
+            'log back rb\n0 BACK 14\n4 RB 4\nwait 60\n'
             'log slow presses\n0 BACK 240\n' + slow + 'wait 270\n'
             'log done\n+10 - 1\nexit\n')
     r = run_game(exe, tmp, 'padback', text, {'ILLBLEED_LOADSTATE': gstate, 'ILLBLEED_INI': ini,
                                               'ILLBLEED_INPUT_RECORD': rec}, 300)
-    marks = ['back alone', 'back held', 'back again', 'b closes', 'back chord', 'back l', 'slow presses', 'done']
+    marks = ['back alone', 'back held', 'back again', 'b closes', 'back chord', 'back l', 'back rb', 'slow presses', 'done']
     ms = common(res, 'padback', r, marks)
     # the overlay's lines between the milestones, in log order, with the vblank of the milestone
     seg, cur = {m: [] for m in marks}, None
@@ -763,19 +765,21 @@ def stage_padback(exe, tmp, res, gstate):
         if m and m.group(2).strip() in seg:
             cur = m.group(2).strip()
             vb[cur] = int(m.group(1))
-        elif cur and re.match(r'\[overlay\] (settings (open|closed)|developer (menu|mode))', line):
+        elif cur and re.match(r'\[overlay\] (settings (open|closed)|quick menu (open|closed)|developer (menu|mode)|Back \+)', line):
             seg[cur].append(line[len('[overlay] '):])
     show = lambda m: '; '.join(seg[m]) or 'nothing'
-    chord = ['settings open', 'settings closed', 'settings closed again: Back was a chord']
-    res.check('padback', seg['back alone'] == ['settings open'] and seg['back held'] == [],
-              'Back pressed alone opens Settings on the press; held for 0.5 s and let go: nothing more',
+    chord = ['quick menu open', 'quick menu closed', 'quick menu closed again: Back was a chord']
+    res.check('padback', seg['back alone'] == ['quick menu open'] and seg['back held'] == [],
+              'Back pressed alone opens the quick menu on the press; held for 0.5 s and let go: nothing more',
               f"{show('back alone')} | while held / after: {show('back held')}")
-    res.check('padback', seg['back again'] == ['settings closed'], 'Back again closes it', show('back again'))
-    res.check('padback', seg['b closes'] == ['settings open', 'settings closed'], 'B closes it', show('b closes'))
-    res.check('padback', seg['back chord'] == chord, 'Back+B: a chord, the Settings screen closes again at once',
+    res.check('padback', seg['back again'] == ['quick menu closed'], 'Back again closes it', show('back again'))
+    res.check('padback', seg['b closes'] == ['quick menu open', 'quick menu closed'], 'B closes it', show('b closes'))
+    res.check('padback', seg['back chord'] == chord, 'Back+B: a chord, the quick menu closes again at once',
               show('back chord'))
-    res.check('padback', seg['back l'] == chord, 'Back + L x5: a chord only, Settings closed again at the first L',
+    res.check('padback', seg['back l'] == chord, 'Back + L x5: a chord only, the quick menu closed again at the first L',
               show('back l'))
+    res.check('padback', seg['back rb'] == chord and 'quick save asked' not in r['log'] and 'Back + RB' not in r['log'],
+              'Back + RB with the quick save chord off: a chord only, no quick save', show('back rb'))
     res.check('padback', seg['slow presses'] == chord, 'five slow L presses with Back: the chord only', show('slow presses'))
     saves = len(re.findall(r'\[settings\] developer mode (on|off)', r['log']))
     with open(ini) as f:
@@ -1019,10 +1023,16 @@ def stage_quicksave(exe, tmp, res, gstate):
     saved = [int(v) for v in re.findall(r'\[savestate\] saved \S*quicksave\.ilbstate at vblank (\d+)', log)]
     holds = [int(h) for h in re.findall(r'\[savestate\] saved \S*quicksave\.ilbstate .*\((\d+) ms of it holding', log)]
     rot = len(re.findall(r'the previous quick save is now', log))
-    files = sorted(os.listdir(qd))
-    want = ['quicksave.%d.ilbstate' % k for k in range(1, 6)] + ['quicksave.ilbstate']
+    # the session log may be beside the states (1.1.0: saves\log.txt is written
+    # also when stderr goes to another file, here the stage's own log.txt)
+    files = sorted(n for n in os.listdir(qd) if n not in ('log.txt', 'log.prev.txt'))
+    # each with its quick menu picture beside it (1.1.0: <state>.thumb, rotated with it)
+    want = sorted(n for k in [None] + list(range(1, 6))
+                  for n in [('quicksave.ilbstate' if k is None else 'quicksave.%d.ilbstate' % k)]
+                  for n in (n, n + '.thumb'))
     res.check('quicksave', len(saved) == QUICK_SAVES and rot == QUICK_SAVES - 1 and files == want,
-              'F5 x7: the quick slot plus backups 1-5, the oldest dropped', f'{len(saved)} saves, {rot} rotations, {files}')
+              'F5 x7: the quick slot plus backups 1-5 (each with its picture), the oldest dropped',
+              f'{len(saved)} saves, {rot} rotations, {files}')
     res.check('quicksave', len(holds) == QUICK_SAVES and max(holds[1:]) <= holds[0] + 15,
               'rotation (renames on the writer thread) adds no hold of the emulation', f'held {holds} ms')
     loads = [int(v) for v in re.findall(r'\[savestate\] loaded: vblank (\d+)', log)][1:]   # [0]: the stage start
@@ -1581,8 +1591,8 @@ def stage_recentre(exe, tmp, res, astate):
               "R3 click: one re-centre, the game sees one short L (6 vblanks)", f'{c}; L presses {ls}')
     # (b) Back + R3
     c, ls = seg('back r3', 'open first person')
-    chord = 'settings closed again: Back was a chord' in r['log'][r['log'].find('back r3'):r['log'].find('open first person')]
-    res.check('recentre', not c and not ls and chord, 'Back + R3: a chord (Settings closes again), no re-centre, no L',
+    chord = 'quick menu closed again: Back was a chord' in r['log'][r['log'].find('back r3'):r['log'].find('open first person')]
+    res.check('recentre', not c and not ls and chord, 'Back + R3: a chord (the quick menu closes again), no re-centre, no L',
               f'{c}; L presses {ls}; chord {chord}')
     # (c) first person
     c, ls = seg('fp r3', 'close')

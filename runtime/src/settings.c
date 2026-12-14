@@ -3,8 +3,9 @@
  * illbleed.ini sits next to illbleed.exe (ILLBLEED_INI=<path> to use another
  * file, ILLBLEED_INI=none to ignore it).  It is plain `key = value` lines;
  * `#` / `;` start comments and [sections] are ignored.  An environment
- * variable always wins over the file.  The overlay menu writes the file when
- * it is closed after a change.
+ * variable always wins over the file.  The overlay menu writes the file about
+ * a second after a change, when it is closed, and at exit (overlay.cpp
+ * autosave_tick); every write replaces the file whole (ini_commit).
  *
  *   key               variable                      values (default)
  *   preset            ILLBLEED_PRESET               original enhanced custom (original): the
@@ -66,6 +67,10 @@
  *   volume            ILLBLEED_VOLUME               0..100 (100) master volume
  *   audio_limiter     ILLBLEED_AUDIO_LIMITER        0/1 (0)
  *   dsp               ILLBLEED_AICA_DSP             0/1 (1) AICA effect DSP (reverb)
+ *   menu_sounds       ILLBLEED_MENU_SOUNDS          0/1 (0)  host only: sounds in Settings, the start
+ *                     screen and the quick menu (ui_sound.h: the game's own, read from its disc,
+ *                     else built-in ones), mixed after the game's audio; Enhanced on, Original off.
+ *                     A custom ini without the key keeps them off
  *   rumble            ILLBLEED_RUMBLE               0..100 (100), 0 = off
  *   spot_hints        ILLBLEED_SPOT_HINTS           off subtle (off): subtle = a heartbeat
  *                     on the heavy motor near spots where the Horror Monitor can still be used
@@ -83,6 +88,10 @@
  *                     script items with a file and bug reports are never affected.  Enhanced on,
  *                     Original off; a custom ini without the key (or one without a preset key,
  *                     written before the option existed) loads it on, as those builds had it
+ *   pad_quick_chord   ILLBLEED_PAD_QUICK_CHORD      0/1 (0)  host only, not a preset option: on the pad,
+ *                     Back + RB quick saves and Back + LB quick loads (Back first, then the
+ *                     shoulder; padcombo.h padc_quick_chord), as F5 / F9 do, quick_saves
+ *                     permitting.  Off: those are chords like any other (Steam Input's own)
  *   save_indicator    ILLBLEED_SAVE_INDICATOR       icon text off (icon)  host only, not a preset option: a
  *                     successful quick save / load shows the game's VMU save icon above the Horror
  *                     Monitor (orange border saved, purple loaded; read from the boot file at start-up,
@@ -163,6 +172,7 @@
 #include "rendersel.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -252,6 +262,7 @@ static opt_def k_opts[] = {
     {"volume", "ILLBLEED_VOLUME", O(volume), T_INT, 0, 100, 100, 0},
     {"audio_limiter", "ILLBLEED_AUDIO_LIMITER", O(limiter), T_INT, 0, 1, 0, 0},
     {"dsp", "ILLBLEED_AICA_DSP", O(dsp), T_INT, 0, 1, 1, 0},
+    {"menu_sounds", "ILLBLEED_MENU_SOUNDS", O(menu_sounds), T_INT, 0, 1, 0, 0},
     {"rumble", "ILLBLEED_RUMBLE", O(rumble), T_INT, 0, 100, 100, 0},
     {"trap_rumble", "ILLBLEED_TRAP_RUMBLE", O(spot_hints), T_INT, 0, 1, SPOT_OFF, 0, 1},   /* old name */
     {"spot_hints", "ILLBLEED_SPOT_HINTS", O(spot_hints), T_SPOT, 0, 1, SPOT_OFF, 0},
@@ -266,6 +277,7 @@ static opt_def k_opts[] = {
     {"map_ls", "ILLBLEED_MAP_LS", O(map[XB_LTHUMB]), T_DCB, 0, DCB_COUNT - 1, DCB_NONE, 0},
     {"map_rs", "ILLBLEED_MAP_RS", O(map[XB_RTHUMB]), T_DCB, 0, DCB_COUNT - 1, DCB_NONE, 0},
     {"quick_saves", "ILLBLEED_QUICK_SAVES", O(quick_saves), T_INT, 0, 1, 0, 0},
+    {"pad_quick_chord", "ILLBLEED_PAD_QUICK_CHORD", O(pad_quick_chord), T_INT, 0, 1, 0, 0},
     {"save_indicator", "ILLBLEED_SAVE_INDICATOR", O(save_indicator), T_SAVEIND, 0, 2, SAVEIND_ICON, 0},
     {"fast_loading", "ILLBLEED_FAST_LOADING", O(fast_loading), T_INT, 0, 1, 0, 1},
     {"run_full_tilt", "ILLBLEED_RUN_FULL_TILT", O(run_full_tilt), T_INT, 0, 1, 0, 1},
@@ -614,6 +626,7 @@ static const preset_def k_presets[] = {
     {"minigame_stick_dpad", 1},       /* the stick as the D-pad in the bonus minigame */
     {"spot_hints", SPOT_SUBTLE},
     {"quick_saves", 1},               /* F5 / F9 anywhere; Original saves only where the game lets you */
+    {"menu_sounds", 1},               /* sounds in Settings, the start screen and the quick menu (ui_sound.h) */
 };
 #define NPRESET ((int)(sizeof k_presets / sizeof k_presets[0]))
 
@@ -919,11 +932,55 @@ void hostopt_init(void) {
 
 void hostopt_reload(void) { load(); }
 
+/* illbleed.ini is written whole to <ini>.tmp and then moved over the old
+ * file, so a crash, a kill or a full disk part-way leaves the old file:
+ * truncated in place, an empty file reads back as the first launch and a
+ * half-written one loses the rest of the player's settings (seen in play-testing).
+ * The move is retried for a moment while another program (a virus scanner,
+ * a sync or backup tool) holds the file.  A failure is logged with its
+ * reason; the caller gets -1. */
+static FILE *ini_begin(char *tmp, size_t cap) {
+    snprintf(tmp, cap, "%s.tmp", g_ini);
+    FILE *f = fopen(tmp, "w");
+    if (!f) fprintf(stderr, "[settings] CANNOT WRITE %s: %s (%s)\n", g_ini, strerror(errno), tmp);
+    return f;
+}
+static int ini_commit(FILE *f, const char *tmp) {
+    int ok = !ferror(f);
+    if (fflush(f) != 0) ok = 0;
+    int err = errno;
+    if (fclose(f) != 0) ok = 0, err = errno;
+    if (!ok) {
+        fprintf(stderr, "[settings] CANNOT WRITE %s: %s (the old file is kept)\n", g_ini, strerror(err));
+        remove(tmp);
+        return -1;
+    }
+#ifdef _WIN32
+    for (int attempt = 0;; attempt++) {
+        if (MoveFileExA(tmp, g_ini, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return 0;
+        DWORD e = GetLastError();
+        if (attempt >= 5 || (e != ERROR_SHARING_VIOLATION && e != ERROR_ACCESS_DENIED && e != ERROR_LOCK_VIOLATION)) {
+            fprintf(stderr, "[settings] CANNOT WRITE %s: moving %s over it failed (error %lu; the old file is kept)\n",
+                    g_ini, tmp, (unsigned long)e);
+            remove(tmp);
+            return -1;
+        }
+        Sleep(40);
+    }
+#else
+    if (rename(tmp, g_ini) == 0) return 0;
+    fprintf(stderr, "[settings] CANNOT WRITE %s: %s (the old file is kept)\n", g_ini, strerror(errno));
+    remove(tmp);
+    return -1;
+#endif
+}
+
 int hostopt_save(void) {
     if (!g_ini[0]) return -1;
-    FILE *f = fopen(g_ini, "w");
-    if (!f) { fprintf(stderr, "[settings] cannot write %s\n", g_ini); return -1; }
-    fprintf(f, "# STILLBLEED settings (written by the Settings screen: F1, or Back on the pad).\n"
+    char tmp[sizeof g_ini + 8];
+    FILE *f = ini_begin(tmp, sizeof tmp);
+    if (!f) return -1;
+    fprintf(f,"# STILLBLEED settings (written by Settings: F1, or the quick menu on Back / Esc).\n"
                "# preset = original | enhanced | custom; the values below are what is used.\n"
                "# Environment variables (ILLBLEED_*) override these; see runtime/src/settings.c.\n");
     g_first_launch = 0;
@@ -963,7 +1020,7 @@ int hostopt_save(void) {
         format(&k_opts[i], v, buf, sizeof buf);
         fprintf(f, "%s = %s\n", k_opts[i].key, buf);
     }
-    fclose(f);
+    if (ini_commit(f, tmp) != 0) return -1;
     fprintf(stderr, "[settings] saved %s\n", g_ini);
     return 0;
 }
@@ -999,8 +1056,9 @@ int hostopt_save_renderer_state(void) {
         }
         fclose(f);
     }
-    f = fopen(g_ini, "w");
-    if (!f) { free(keep); fprintf(stderr, "[settings] cannot write %s\n", g_ini); return -1; }
+    char tmp[sizeof g_ini + 8];
+    f = ini_begin(tmp, sizeof tmp);
+    if (!f) { free(keep); return -1; }
     if (n) {
         fwrite(keep, 1, n, f);
         if (keep[n - 1] != '\n') fputc('\n', f);
@@ -1009,7 +1067,7 @@ int hostopt_save_renderer_state(void) {
     char buf[64];
     format(find("renderer"), g_hostopt.renderer, buf, sizeof buf);
     fprintf(f, "renderer = %s\nvulkan_crashed = %d\n", buf, g_hostopt.vulkan_crashed ? 1 : 0);
-    fclose(f);
+    if (ini_commit(f, tmp) != 0) return -1;
     fprintf(stderr, "[settings] %s: renderer = %s, vulkan_crashed = %d\n", g_ini, buf, g_hostopt.vulkan_crashed ? 1 : 0);
     return 0;
 }

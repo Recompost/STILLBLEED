@@ -65,6 +65,7 @@
 #include "sh4rt.h"
 #include "savestate.h"
 #include "hostopt.h"   /* quick_saves */
+#include "qsmeta.h"    /* quick saves' pictures and labels */
 
 #include <errno.h>
 #include <setjmp.h>
@@ -978,6 +979,7 @@ typedef struct ss_job {
     double t0, t_snap;
     int rotate;            /* a quick save: keep the old file as backup 1 (sh4rt_ss_quick_backup_path) */
     int notify;            /* a player's save (F5, a slot): a failure is shown in the window */
+    qs_meta *meta;         /* a quick save's picture and label (qsmeta.h), written beside it after the state */
 } ss_job;
 
 /* The writer's result for the window (review M8): posted on the writer
@@ -1066,6 +1068,16 @@ static int path_exists(const char *p) {
  * (no quick save yet), -1 a rename failed: it stops there, so no backup is
  * replaced by a move whose target could not be moved on first, and the quick
  * save itself is still in place (the caller must not replace it) */
+/* a state moved from -> to: its picture sidecar (qsmeta.h) follows, or the
+ * one at `to` (another save's) goes; best effort (qs_meta_read checks a
+ * sidecar against its state, so a failed rename only loses the picture) */
+static void move_sidecar(const char *from, const char *to) {
+    char a[1110], b[1110];
+    qs_meta_path(from, a, sizeof a);
+    qs_meta_path(to, b, sizeof b);
+    if (path_exists(a)) move_over(a, b);
+    else remove(b);
+}
 int sh4rt_ss_rotate_backups(const char *path) {
     if (!path_exists(path)) return 0;
     char a[1100], b[1100];
@@ -1078,6 +1090,7 @@ int sh4rt_ss_rotate_backups(const char *path) {
                             "the quick save and its backups are kept as they were\n", a, b, ss_last_error());
             return -1;
         }
+        move_sidecar(a, b);
     }
     backup_name(path, 1, a, sizeof a);
     if (!move_over(path, a)) {
@@ -1085,6 +1098,7 @@ int sh4rt_ss_rotate_backups(const char *path) {
                         "the old quick save is kept\n", path, a, ss_last_error());
         return -1;
     }
+    move_sidecar(path, a);
     return 1;
 }
 static int write_job(ss_job *j);
@@ -1133,6 +1147,7 @@ static int save_file(sh4_ctx *c, const char *path, int rotate, int notify) {
     snprintf(j->path, sizeof j->path, "%s", path);
     j->rotate = rotate;
     j->notify = notify;
+    if (rotate) j->meta = qs_meta_take(hp->vblank, hp->cycles);   /* the picture taken at the request */
     j->t_snap = ss_now_ms();
     if (notify) g_player_writing = 1;
 #ifdef _WIN32
@@ -1196,6 +1211,8 @@ static int write_job(ss_job *j) {
             if (back) rotated = 0;
         }
     }
+    /* the quick save's picture beside it (or an older one removed) */
+    if (ok && j->rotate) qs_meta_write(path, j->meta);
     if (!ok && j->notify) {
         const char *base = strrchr(path, '\\');
         base = base ? base + 1 : path;
@@ -1233,6 +1250,7 @@ static int write_job(ss_job *j) {
         fprintf(stderr, "[savestate] cannot write %s\n", path);
     free(io.buf);
     free(z.buf);
+    free(j->meta);
     free(j);
     return ok;
 }
@@ -1485,6 +1503,20 @@ void sh4rt_ss_request(int load, const char *path, int from_script) {
     if (path) snprintf(r->path, sizeof r->path, "%s", path);
     else { quick_path(r->path, sizeof r->path); g_backup_k = 0; }
     fprintf(stderr, "[savestate] %s %s at the next safe point\n", load ? "load" : "save", r->path);
+    if (!load && !path) qs_meta_capture(g_c);   /* a quick save: the picture now (qsmeta.h) */
+}
+
+int sh4rt_ss_peek(const char *path, uint64_t *vblank, uint64_t *cycles) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    ss_header h;
+    int ok = fread(&h, sizeof h, 1, f) == 1 && !memcmp(h.magic, SS_MAGIC, 8);
+    fclose(f);
+    if (ok) {
+        *vblank = h.vblank;
+        *cycles = h.cycles;
+    }
+    return ok;
 }
 
 int sh4rt_ss_pending(void) { return g_req.pending || g_req_next.pending; }

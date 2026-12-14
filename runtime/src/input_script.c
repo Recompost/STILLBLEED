@@ -13,7 +13,7 @@
 static const struct { const char *name; uint32_t bit; } k_buttons[] = {
     {"A", INS_A}, {"B", INS_B}, {"X", INS_X}, {"Y", INS_Y}, {"C", INS_C}, {"Z", INS_Z},
     {"D", INS_D}, {"START", INS_START}, {"UP", INS_UP}, {"DOWN", INS_DOWN},
-    {"LEFT", INS_LEFT}, {"RIGHT", INS_RIGHT}, {"BACK", INS_BACK}, {"RS", INS_RS},
+    {"LEFT", INS_LEFT}, {"RIGHT", INS_RIGHT}, {"BACK", INS_BACK}, {"RS", INS_RS}, {"LB", INS_LB}, {"RB", INS_RB},
 };
 
 void ins_pad_idle(ins_pad *p) {

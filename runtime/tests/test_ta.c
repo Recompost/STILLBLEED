@@ -12,6 +12,25 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#endif
+
+/* CPU time of the process in ms (all threads): a time limit that a loaded
+ * machine cannot trip (on Windows clock() is wall time) */
+static double cpu_ms(void) {
+#ifdef _WIN32
+    FILETIME c, e, k, u;
+    if (!GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u)) return 0;
+    return ((double)(((unsigned long long)k.dwHighDateTime << 32) | k.dwLowDateTime) +
+            (double)(((unsigned long long)u.dwHighDateTime << 32) | u.dwLowDateTime)) / 1e4;
+#else
+    return (double)clock() * 1000.0 / CLOCKS_PER_SEC;
+#endif
+}
 
 static int g_fail, g_pass;
 #define CHECK(cond, ...) do { if (cond) g_pass++; else { g_fail++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
@@ -309,6 +328,43 @@ static void test_modvol(void) {
     CHECK(at(16, 16) == RGBA(127, 127, 127, 255) && at(15, 16) == RGBA(255, 255, 255, 255) &&
               at(47, 47) == RGBA(127, 127, 127, 255) && at(48, 47) == RGBA(255, 255, 255, 255),
           "volume edges follow the fill rule: [16, 48)");
+    {   /* the same scene with a volume and a polygon whose boxes start 2^31 or
+         * more right of / below the screen (a sibling game's outdoor fight end: shadow
+         * volumes at x ~ 1e10): nothing drawn, and no scan of the int range */
+        pvr_ta_reset();
+        unit(pcw(PT_POLY, 0, 0, 0, 0, 1, 0) | 1u << 7, ISP(6, 0), TSP(1, 0, 0, 0, 0, 0, 0), 0, 0, 0, 0, 0);
+        vtx_packed(0, 0, 0.5f, 0xFFFFFFFFu, 0);
+        vtx_packed(64, 0, 0.5f, 0xFFFFFFFFu, 0);
+        vtx_packed(0, 64, 0.5f, 0xFFFFFFFFu, 0);
+        vtx_packed(64, 64, 0.5f, 0xFFFFFFFFu, 1);
+        quad_packed(0, ISP(6, 0), TSP(1, 0, 0, 0, 0, 0, 0), 0, 28, 64, 36, 0.6f, 0xFFFF0000u);
+        unit(pcw(PT_POLY, 0, 0, 0, 0, 1, 0), ISP(7, 0), TSP(1, 0, 0, 0, 0, 0, 0), 0, 0, 0, 0, 0);
+        vtx_packed(3e9f, 10, 0.9f, 0xFF00FF00u, 0);
+        vtx_packed(4e9f, 10, 0.9f, 0xFF00FF00u, 0);
+        vtx_packed(3e9f, 50, 0.9f, 0xFF00FF00u, 1);
+        unit(pcw(PT_POLY, 0, 0, 0, 0, 1, 0), ISP(7, 0), TSP(1, 0, 0, 0, 0, 0, 0), 0, 0, 0, 0, 0);
+        vtx_packed(10, 3e9f, 0.9f, 0xFF00FF00u, 0);
+        vtx_packed(50, 3e9f, 0.9f, 0xFF00FF00u, 0);
+        vtx_packed(10, 4e9f, 0.9f, 0xFF00FF00u, 1);
+        eol();
+        mv_box(1, 1, 16, 16, 48, 48, 1.0f, 0.1f);
+        unit(pcw(PT_POLY, 1, 0, 0, 0, 0, 0), 0, 0, 0, 0, 0, 0, 0);
+        mv_tri(3e9f, 10, 1.0f, 4e9f, 10, 1.0f, 3e9f, 50, 1.0f);
+        mv_tri(10, 3e9f, 1.0f, 50, 3e9f, 1.0f, 10, 4e9f, 1.0f);
+        unit(pcw(PT_POLY, 1, 0, 0, 0, 0, 0) | 1u << 6, 1u << 29, 0, 0, 0, 0, 0, 0);
+        mv_tri(3e9f, 10, 0.1f, 4e9f, 50, 0.1f, 3e9f, 50, 0.1f);
+        eol();
+        feed();
+        const double t0 = cpu_ms();
+        render();
+        const double ms = cpu_ms() - t0;
+        CHECK(ms < 2000, "far-away triangles: render %.0f ms of CPU time", ms);
+        CHECK(at(32, 20) == RGBA(127, 127, 127, 255) && at(8, 20) == RGBA(255, 255, 255, 255) &&
+                  at(32, 30) == RGBA(255, 0, 0, 255) && at(63, 12) == RGBA(255, 255, 255, 255) &&
+                  at(12, 63) == RGBA(255, 255, 255, 255),
+              "far-away triangles: nothing drawn (got %08X %08X %08X %08X %08X)", at(32, 20), at(8, 20), at(32, 30),
+              at(63, 12), at(12, 63));
+    }
     /* the floor in front of the box (1/w 2.0): not inside */
     pvr_ta_reset();
     quad_packed(0, ISP(6, 0), TSP(1, 0, 0, 0, 0, 0, 0), 0, 0, 64, 64, 2.0f, 0xFF00FF00u);

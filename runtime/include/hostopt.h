@@ -65,8 +65,8 @@ enum { SPOT_OFF = 0, SPOT_SUBTLE = 1 };
 /* Settings presets (settings.c k_presets): Original = the Dreamcast's
  * behaviour (every preset option at its default), Enhanced = the
  * recommended modern setup; Custom = anything else.  A preset sets only the
- * display (with the HUD filter), loading, camera, movement, spot-hint and
- * quick-save options: volume, rumble strength,
+ * display (with the HUD filter), loading, camera, movement, spot-hint,
+ * quick-save and menu-sound options: volume, rumble strength,
  * button mapping, the assists (cheats) and the developer options are never
  * touched by one. */
 enum { PRESET_ORIGINAL = 0, PRESET_ENHANCED = 1, PRESET_CUSTOM = 2 };
@@ -97,6 +97,7 @@ typedef struct {
     /* audio (host only) */
     int volume;            /* master volume 0..100 */
     int limiter, dsp;      /* look-ahead limiter, AICA effect DSP (reverb) */
+    int menu_sounds;       /* sounds in the host's menus (ui_sound.h); Enhanced on, Original off */
     /* controller (host only) */
     int rumble;            /* Jump Pack strength 0..100 (0 = off) */
     int map[XB_COUNT];     /* DCB_* per XInput button */
@@ -104,6 +105,7 @@ typedef struct {
                               (traprumble.c).  An old "guided" / 2 is read as subtle;
                               the old key trap_rumble = 0/1 is read as off/subtle */
     int trap_strength;     /* 0..100: the hint's strength (0 = silent) */
+    int pad_quick_chord;   /* Back + RB quick saves, Back + LB quick loads (padcombo.h padc_quick_chord); 0 = off */
     /* guest-changing */
     int fast_loading;      /* disc reads complete at once (hle.c); 0 = the drive's own timing */
     int run_full_tilt;    /* full tilt always runs, also after starting with a small push */

@@ -40,6 +40,7 @@
 #include "mapzoom.h"
 #include "minigame.h"   /* minigame_running: its screens are screen-space 2D */
 #include "rendersel.h"  /* renderer / presenter choice, the Vulkan crash guard */
+#include "qsmeta.h"     /* pvr_thumb_grab: quick saves' pictures */
 
 #include <math.h>
 #include <stdio.h>
@@ -1194,6 +1195,14 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_CLOSE:
         DestroyWindow(h);
         return 0;
+    case WM_ENDSESSION:   /* Windows shutting down or signing out: the process ends after this, no exit handlers */
+        if (wp) {
+            overlay_save_if_dirty();
+            dm_restore_now();
+            fprintf(stderr, "[pvr] the Windows session is ending\n");
+            fflush(NULL);
+        }
+        return 0;
     case WM_DESTROY:
         overlay_save_if_dirty();   /* closed with Settings open: its changes are kept (review round 2 N5) */
         awake_update(0);
@@ -1379,7 +1388,9 @@ static void pause_end(int slot) {
     spg_pace_rebase();
     fprintf(stderr, "[pvr] resumed after %.1f s\n", secs);
 }
+static int g_thumb_slot;   /* pvr_thumb_grab's picture (defined there) */
 static void settings_pause(sh4_ctx *c, int slot) {
+    g_thumb_slot = slot;   /* the picture under the menu: a quick save made from it shows that */
     pause_begin("Settings open");
     while (g_hwnd && overlay_pauses()) {
         Sleep(15);
@@ -1717,6 +1728,65 @@ static void report_frame(int slot) {
     bugreport_frame(px, (int)w, (int)h, what);
 }
 
+/* Quick-save pictures (qsmeta.h): the picture presented last (g_thumb_slot:
+ * the GPU's or the software renderer's slot; -1 the native scan-out), as
+ * report_frame takes it (no overlay, no display gamma), cropped to 16:9 at
+ * the centre and reduced by averaging */
+static int g_thumb_slot = -1;
+int pvr_thumb_grab(uint32_t *out, int ow, int oh) {
+    uint32_t *px = NULL, w = 0, h = 0;
+    int rgba = 0;   /* px is RGBA8 (R low), else 0xAARRGGBB */
+    int slot = g_thumb_slot;
+    const uint32_t *src = NULL;
+    if (g_vk && slot >= 0 && pvr_vk_slot_size(slot, &w, &h) && w && h) {
+        uint32_t dw = w, dh = h;
+        if (w > (uint32_t)ow * 2u) { dw = (uint32_t)ow * 2u; dh = (uint32_t)((uint64_t)h * dw / w); }
+        if (dw == w ? pvr_vk_read_slot(slot, &px, &w, &h) : pvr_vk_read_slot_scaled(slot, &px, dw, dh)) {
+            w = dw;
+            h = dh;
+            src = px;
+            rgba = 1;
+        } else {
+            free(px);
+            px = NULL;
+        }
+    }
+    int sw = 0, sh = 0;
+    if (!src && g_scan_ok && (src = soft_slot_pic(slot, &sw, &sh)) != NULL) { w = (uint32_t)sw; h = (uint32_t)sh; }
+    if (!src && g_scan_ok && g_scan && g_scan_w > 0 && g_scan_h > 0) { src = g_scan; w = (uint32_t)g_scan_w; h = (uint32_t)g_scan_h; }
+    if (!src || w < 16 || h < 9) {
+        free(px);
+        return 0;
+    }
+    /* the 16:9 centre: a narrower picture loses rows, a wider one columns */
+    double cw = w, ch = h;
+    if ((double)w * 9.0 < (double)h * 16.0) ch = (double)w * 9.0 / 16.0;
+    else cw = (double)h * 16.0 / 9.0;
+    double x0 = ((double)w - cw) * 0.5, y0 = ((double)h - ch) * 0.5, sx = cw / ow, sy = ch / oh;
+    for (int y = 0; y < oh; y++) {
+        int ya = (int)(y0 + y * sy), yb = (int)(y0 + (y + 1) * sy);
+        if (yb <= ya) yb = ya + 1;
+        if (yb > (int)h) yb = (int)h;
+        for (int x = 0; x < ow; x++) {
+            int xa = (int)(x0 + x * sx), xb = (int)(x0 + (x + 1) * sx);
+            if (xb <= xa) xb = xa + 1;
+            if (xb > (int)w) xb = (int)w;
+            uint32_t r = 0, g = 0, b = 0, n = 0;
+            for (int yy = ya; yy < yb; yy++)
+                for (int xx = xa; xx < xb; xx++) {
+                    uint32_t p = src[(size_t)yy * w + (size_t)xx];
+                    if (rgba) { r += p & 255; g += (p >> 8) & 255; b += (p >> 16) & 255; }
+                    else { r += (p >> 16) & 255; g += (p >> 8) & 255; b += p & 255; }
+                    n++;
+                }
+            if (!n) n = 1;
+            out[(size_t)y * ow + x] = 0xFF000000u | (r / n) << 16 | (g / n) << 8 | (b / n);
+        }
+    }
+    free(px);
+    return 1;
+}
+
 #ifdef _WIN32
 /* The picture under the paused Settings screen (v0.7.14 play-test: after an
  * F9 or F5 while paused it was the 4:3 native scan-out with the HUD cut off).
@@ -1911,6 +1981,7 @@ void pvr_vblank(sh4_ctx *c, int odd) {
     if (slot >= 0 && g_scan_ok) { g_last_gpu_slot = slot; g_last_gpu_vb = g_host_vb; }
     shown = load_hold_slot(slot);
 #endif
+    if (need_scan) g_thumb_slot = shown;   /* a quick save's picture (pvr_thumb_grab): the last one scanned */
     if (dumping && g_scan_ok) {
         char path[1024];
         snprintf(path, sizeof path, "%s/frame_%06llu.bmp", g_dump_dir, (unsigned long long)g_vblanks);

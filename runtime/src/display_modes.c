@@ -114,6 +114,22 @@ int dm_auto_scale(int out_w, int out_h, float wide, int max_scale) {
     return max_scale;
 }
 
+int dm_auto_scale_light(int out_w, int out_h, float wide, int max_scale) {
+    if (max_scale < 1) max_scale = 1;
+    if (out_w <= 0 || out_h <= 0) return 1;
+    if (!(wide >= 1.f)) wide = 1.f;
+    double aspect = (4.0 / 3.0) * wide;
+    double dh = out_w / aspect;
+    if (dh > out_h) dh = out_h;
+    /* the nearest whole scale of the picture's height, never above the
+     * covering one (dm_auto_scale): 800 lines 2x, 1080 2x, 1440 3x, 1600 3x */
+    int s = (int)floor(dh / 480.0 + 0.5);
+    int full = dm_auto_scale(out_w, out_h, wide, max_scale);
+    if (s > full) s = full;
+    if (s > max_scale) s = max_scale;
+    return s < 1 ? 1 : s;
+}
+
 float dm_auto_wide(int w, int h) {
     if (w <= 0 || h <= 0) return 0.f;
     /* the menu's ratios, as settings.c computes them (the same float values) */

@@ -111,6 +111,21 @@ int main(void) {
     CHECK(dm_auto_scale(7680, 4320, 1.f, 8) == 8);   /* 9 would be needed: clamped */
     CHECK(dm_auto_scale(0, 0, 1.f, 8) == 1);
     CHECK(dm_auto_scale(1920, 1200, 1.f, 8) == 3);   /* 16:10, 4:3 picture: 1200 lines */
+    /* an integrated GPU: the nearest scale, never above the covering one */
+    {
+        const float w1610 = (16.f / 10.f) / (4.f / 3.f), w169b = (16.f / 9.f) / (4.f / 3.f);
+        CHECK(dm_auto_scale_light(1280, 800, w1610, 8) == 2);    /* Steam Deck class: 1.67 -> 2x */
+        CHECK(dm_auto_scale_light(1280, 720, w169b, 8) == 2);    /* 1.5 -> 2x */
+        CHECK(dm_auto_scale_light(1920, 1080, w169b, 8) == 2);   /* 2.25 -> 2x (covering: 3x) */
+        CHECK(dm_auto_scale_light(1920, 1200, w1610, 8) == 3);   /* 2.5 -> 3x */
+        CHECK(dm_auto_scale_light(2560, 1600, w1610, 8) == 3);   /* 3.33 -> 3x (covering: 4x) */
+        CHECK(dm_auto_scale_light(2560, 1440, w169b, 8) == 3);
+        CHECK(dm_auto_scale_light(3840, 2160, w169b, 8) == 5);   /* 4.5 -> 5x: the covering one */
+        CHECK(dm_auto_scale_light(1280, 960, 1.f, 8) == 2);      /* exact: as dm_auto_scale */
+        CHECK(dm_auto_scale_light(800, 600, 1.f, 8) == 1);       /* 1.25 -> 1x */
+        CHECK(dm_auto_scale_light(0, 0, 1.f, 8) == 1);
+        CHECK(dm_auto_scale_light(7680, 4320, 1.f, 8) == 8);
+    }
 
     /* aspect Auto: the output's aspect, the menu's exact values for the
      * standard ratios (the same float expressions as settings.c), clamped

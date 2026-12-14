@@ -41,16 +41,32 @@ static DWORD WINAPI sampler_thread(LPVOID arg) {
         ctx.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
         if (GetThreadContext(g_target, &ctx)) {
             sample_t s = {ctx.Rip, 0};
-            DWORD64 base;
-            PRUNTIME_FUNCTION rf = RtlLookupFunctionEntry(ctx.Rip, &base, NULL);
-            if (rf) {
-                PVOID hd;
-                DWORD64 ef;
-                RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, ctx.Rip, rf, &ctx, &hd, &ef, NULL);
-                s.ret = ctx.Rip;
-            } else {   /* leaf function: the return address is at RSP */
-                s.ret = *(DWORD64 *)ctx.Rsp;
+            /* the caller: an unwind caught mid fiber switch (or in code
+             * without matching unwind data) can read a bad stack address,
+             * which must not end the game; the sample then has no caller
+             * (SEH: clang-cl / MSVC; other compilers unwind unguarded) */
+#ifdef _MSC_VER
+            __try {
+#else
+            {
+#endif
+                DWORD64 base;
+                PRUNTIME_FUNCTION rf = RtlLookupFunctionEntry(ctx.Rip, &base, NULL);
+                if (rf) {
+                    PVOID hd;
+                    DWORD64 ef;
+                    RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, ctx.Rip, rf, &ctx, &hd, &ef, NULL);
+                    s.ret = ctx.Rip;
+                } else {   /* leaf function: the return address is at RSP */
+                    s.ret = *(DWORD64 *)ctx.Rsp;
+                }
+#ifdef _MSC_VER
+            } __except (EXCEPTION_EXECUTE_HANDLER) {
+                s.ret = 0;
             }
+#else
+            }
+#endif
             g_s[g_n] = s;
             InterlockedIncrement(&g_n);
         }

@@ -73,7 +73,7 @@ int main(void) {
                                         "ILLBLEED_TRAP_RUMBLE", "ILLBLEED_SPOT_HINTS", "ILLBLEED_RUN_FULL_TILT",
                                         "ILLBLEED_CAM1P_INVERT_Y", "ILLBLEED_FREECAM_FOLLOW_DELAY", "ILLBLEED_VOLUME",
                                         "ILLBLEED_FAST_LOADING", "ILLBLEED_HUD_FILTER", "ILLBLEED_DEVELOPER_MENU",
-                                        "ILLBLEED_QUICK_SAVES", "ILLBLEED_CHEAT_MONEY"};
+                                        "ILLBLEED_QUICK_SAVES", "ILLBLEED_CHEAT_MONEY", "ILLBLEED_MENU_SOUNDS"};
     for (size_t i = 0; i < sizeof clear / sizeof clear[0]; i++) env(clear[i], NULL);
     hostopt *o = &g_hostopt;
 
@@ -677,6 +677,38 @@ int main(void) {
     hostopt_reload();
     CHECK_EQ(o->quick_saves, 0);
 
+    /* menu sounds (ui_sound.h): Enhanced on, Original off; a custom ini from
+     * before the option (no key) keeps them off; ILLBLEED_MENU_SOUNDS wins */
+    CHECK_EQ(hostopt_preset_value(PRESET_ENHANCED, "menu_sounds"), 1);
+    CHECK_EQ(hostopt_preset_value(PRESET_ORIGINAL, "menu_sounds"), 0);
+    load_ini("preset = enhanced\n");
+    CHECK_EQ(o->menu_sounds, 1);
+    load_ini("preset = original\n");
+    CHECK_EQ(o->menu_sounds, 0);
+    load_ini("preset = custom\naspect = 16:9\nfreecam = 1\n");
+    CHECK_EQ(o->menu_sounds, 0);
+    CHECK_EQ(o->preset, PRESET_CUSTOM);
+    load_ini("preset = custom\naspect = 16:9\nmenu_sounds = 1\n");
+    CHECK_EQ(o->menu_sounds, 1);
+    CHECK_EQ(hostopt_save(), 0);
+    CHECK(file_has("menu_sounds = 1"));
+    hostopt_reload();
+    CHECK_EQ(o->menu_sounds, 1);
+    load_ini("preset = original\nmenu_sounds = 1\n");   /* Original with them on: Custom */
+    CHECK_EQ(o->menu_sounds, 1);
+    CHECK_EQ(o->preset, PRESET_CUSTOM);
+    load_ini("preset = enhanced\nmenu_sounds = 0\n");   /* Enhanced with them off: Custom */
+    CHECK_EQ(o->menu_sounds, 0);
+    CHECK_EQ(o->preset, PRESET_CUSTOM);
+    hostopt_preset_choose(PRESET_ENHANCED);
+    CHECK_EQ(o->menu_sounds, 1);
+    hostopt_preset_choose(PRESET_ORIGINAL);
+    CHECK_EQ(o->menu_sounds, 0);
+    env("ILLBLEED_MENU_SOUNDS", "1");
+    load_ini("preset = original\n");
+    CHECK_EQ(o->menu_sounds, 1);
+    env("ILLBLEED_MENU_SOUNDS", NULL);
+
     /* Max money: an assist, off in both presets and in a custom ini without
      * the key, guest-changing, listed in bug reports (hostopt_assists_on,
      * settings.txt); ILLBLEED_CHEAT_MONEY overrides the file and is not written */
@@ -904,6 +936,60 @@ int main(void) {
     hostopt_reload();
     CHECK_EQ(o->gamma, 100);
     CHECK_EQ(g_present_gamma, 100);
+
+    /* the whole file replaced at once (seen in play-testing): no .tmp left after a
+     * save; a save that cannot write (no such folder) returns -1 and leaves
+     * nothing; the crash guard's rewrite keeps the other lines */
+    {
+        char tmp[64];
+        snprintf(tmp, sizeof tmp, "%s.tmp", INI);
+        load_ini("preset = enhanced\n");
+        o->gamma = 130;
+        hostopt_session_note();
+        CHECK_EQ(hostopt_save(), 0);
+        CHECK(file_has("gamma = 1.30"));
+        FILE *t = fopen(tmp, "r");
+        CHECK(t == NULL);
+        if (t) fclose(t);
+        CHECK_EQ(hostopt_save_renderer_state(), 0);
+        CHECK(file_has("gamma = 1.30"));
+        CHECK(file_has("vulkan_crashed = 0"));
+        t = fopen(tmp, "r");
+        CHECK(t == NULL);
+        if (t) fclose(t);
+        env("ILLBLEED_INI", "no_such_folder_test_settings/illbleed.ini");
+        hostopt_reload();
+        CHECK(hostopt_first_launch());
+        CHECK_EQ(hostopt_save(), -1);
+        CHECK_EQ(hostopt_save_renderer_state(), -1);
+        t = fopen("no_such_folder_test_settings/illbleed.ini.tmp", "r");
+        CHECK(t == NULL);
+        if (t) fclose(t);
+        env("ILLBLEED_INI", "none");
+        hostopt_reload();
+    }
+    /* pad_quick_chord (Back + RB / LB quick save / load): off by default, in
+     * no preset, kept through a preset change, read from the file and the
+     * variable, written back */
+    load_ini(NULL);
+    CHECK_EQ(o->pad_quick_chord, 0);
+    CHECK_EQ(hostopt_preset_value(PRESET_ENHANCED, "pad_quick_chord"), -1);
+    load_ini("preset = enhanced\npad_quick_chord = 1\n");
+    CHECK_EQ(o->pad_quick_chord, 1);
+    CHECK_EQ(o->preset, PRESET_ENHANCED);
+    hostopt_preset_choose(PRESET_ORIGINAL);
+    CHECK_EQ(o->pad_quick_chord, 1);
+    CHECK_EQ(hostopt_save(), 0);
+    CHECK(file_has("pad_quick_chord = 1"));
+    load_ini("pad_quick_chord = 0\n");
+    CHECK_EQ(o->pad_quick_chord, 0);
+    env("ILLBLEED_PAD_QUICK_CHORD", "1");
+    hostopt_reload();
+    CHECK_EQ(o->pad_quick_chord, 1);
+    CHECK(hostopt_env_set("pad_quick_chord"));
+    env("ILLBLEED_PAD_QUICK_CHORD", NULL);
+    load_ini("pad_quick_chord = 7\n");   /* out of range: clamped to on */
+    CHECK_EQ(o->pad_quick_chord, 1);
 
     remove(INI);
     printf("test_settings: %d passed, %d failed\n", g_pass, g_fail);

@@ -101,7 +101,51 @@ static unsigned g_scale = 1;
 static double g_soft_ms, g_gpu_ms;
 static double g_worst_pct;
 
+/* --soft-only [--reps R]: the software backend alone, no Vulkan device needed:
+ * per list the FNV-1a hash of the native picture (and with --scale N of the
+ * N x picture, widescreen columns included) and the fastest of R renders, for
+ * checking that a renderer change leaves every pixel as it was and timing it */
+static int g_soft_only, g_reps = 1;
+static uint64_t g_soft_hash = 14695981039346656037ull;
+static uint64_t fnv_px(uint64_t h, const uint32_t *px, size_t n) {
+    const uint8_t *b = (const uint8_t *)px;
+    for (size_t i = 0; i < n * 4; i++) h = (h ^ b[i]) * 1099511628211ull;
+    return h;
+}
+static void run_file_soft(const char *path) {
+    pvr_rlist rl;
+    if (!pvr_rlist_load(&rl, path)) { printf("%-28s cannot load\n", base_name(path)); g_fail++; return; }
+    g_files++;
+    if (g_novol) rl.nmvtris = 0;
+    const uint32_t w = rl.frame.width, h = rl.frame.height;
+    const uint32_t WH = w * g_scale + 2 * pvr_wide_pad(w, rl.frame.wide, g_scale);
+    const size_t n = (size_t)w * h, N = (size_t)WH * h * g_scale;
+    uint32_t *a = (uint32_t *)malloc(n * 4), *ah = g_scale > 1 ? (uint32_t *)malloc(N * 4) : NULL;
+    if (!a || (g_scale > 1 && !ah)) abort();
+    pvr_backend *soft = pvr_soft_backend();
+    double best = 1e30;
+    for (int r = 0; r < g_reps; r++) {
+        double t0 = now_ms();
+        if (g_scale > 1) soft->render_high(soft, &rl, g_scale, a, ah);
+        else soft->render(soft, &rl, a);
+        double t = now_ms() - t0;
+        if (t < best) best = t;
+    }
+    uint64_t hn = fnv_px(14695981039346656037ull, a, n), hh = ah ? fnv_px(14695981039346656037ull, ah, N) : 0;
+    g_soft_hash = fnv_px(g_soft_hash, a, n);
+    if (ah) g_soft_hash = fnv_px(g_soft_hash, ah, N);
+    g_soft_ms += best;
+    printf("%-28s %4ux%-4u tris %6u draws %5u | native %016llx", base_name(path), w, h, rl.nverts / 3, rl.ndraws,
+           (unsigned long long)hn);
+    if (ah) printf(" %ux %016llx", g_scale, (unsigned long long)hh);
+    printf(" | soft %7.2f ms\n", best);
+    free(a);
+    free(ah);
+    pvr_rlist_free_loaded(&rl);
+}
+
 static void run_file(const char *path, pvr_backend *gpu, int check) {
+    if (g_soft_only) { run_file_soft(path); return; }
     pvr_rlist rl;
     if (!pvr_rlist_load(&rl, path)) { printf("%-28s cannot load\n", base_name(path)); g_fail++; return; }
     g_files++;
@@ -1274,6 +1318,9 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--tol") && i + 1 < argc) g_tol = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--cost")) g_cost = 1;
         else if (!strcmp(argv[i], "--no-volumes")) g_novol = 1;
+        else if (!strcmp(argv[i], "--soft-only")) g_soft_only = 1;
+        else if (!strcmp(argv[i], "--reps") && i + 1 < argc) g_reps = atoi(argv[++i]) > 0 ? atoi(argv[i]) : 1;
+        else if (!strcmp(argv[i], "--threads") && i + 1 < argc) pvr_soft_set_threads(atoi(argv[++i]));
         else if (!strcmp(argv[i], "--aa") && i + 1 < argc) {   /* off msaa2 msaa4 msaa8 ssaa2 (display.h) */
             const char *a = argv[++i];
             static const char *const names[] = {"off", "msaa2", "msaa4", "msaa8", "ssaa2"};
@@ -1303,6 +1350,9 @@ int main(int argc, char **argv) {
                 printf("GPU: %s; tolerance %d per channel\n", pvr_vk_device_name(), g_tol);
             }
             run_synthetic(gpu, check);
+        } else if (g_soft_only) {
+            paths++;
+            run_path(argv[i], NULL, 0);
         } else {
             if (!paths++) {
                 gpu = pvr_vk_backend();
@@ -1313,6 +1363,11 @@ int main(int argc, char **argv) {
         }
     }
     if (!paths) { printf("usage: test_gpu [--check] [--scale N] [--tol T] [--out dir] <dir|file.rlist>...\n"); return 2; }
+    if (g_soft_only) {
+        printf("test_gpu --soft-only: %d lists, all pictures %016llx, soft %.1f ms in all (fastest of %d each); %d failures\n",
+               g_files, (unsigned long long)g_soft_hash, g_soft_ms, g_reps, g_fail);
+        return g_fail ? 1 : 0;
+    }
     printf("test_gpu: %d lists, worst %.3f%% pixels > %d; total soft %.1f ms, gpu %.1f ms (1x); %d failures\n", g_files,
            g_worst_pct, g_tol, g_soft_ms, g_gpu_ms, g_fail);
     return g_fail ? 1 : 0;

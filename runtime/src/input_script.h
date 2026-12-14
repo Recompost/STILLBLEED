@@ -97,7 +97,9 @@
 #define INS_D     (1u << 11)
 #define INS_BACK  (1u << 16)   /* host pad's Back: not a Dreamcast button (dropped before the game) */
 #define INS_RS    (1u << 17)   /* host pad's R3 (right stick clicked): the camera re-centre, never the game's */
-#define INS_HOST  (INS_BACK | INS_RS)
+#define INS_LB    (1u << 18)   /* host pad's LB / RB for its shortcuts (Back + RB / LB, the quick save chord); */
+#define INS_RB    (1u << 19)   /* the game's L / R are the script's L / R (triggers) */
+#define INS_HOST  (INS_BACK | INS_RS | INS_LB | INS_RB)
 
 typedef struct {
     uint32_t buttons;            /* INS_* bits, 1 = pressed */

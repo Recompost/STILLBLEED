@@ -50,6 +50,12 @@ int dm_pick_mode(const dm_mode *m, int n, int w, int h, int hz, const dm_mode *d
  * wide) covers the output's letterboxed rectangle for a picture of that
  * aspect: height and width at or above it; clamped to 1..max_scale */
 int dm_auto_scale(int out_w, int out_h, float wide, int max_scale);
+/* Auto on an integrated GPU (handhelds, laptops without a graphics card):
+ * the nearest integer scale to the output's picture height instead of the
+ * covering one, so the GPU is not asked to render above the screen's own
+ * resolution (1080 lines: 2x, not 3x); at most dm_auto_scale's answer and
+ * max_scale, at least 1 */
+int dm_auto_scale_light(int out_w, int out_h, float wide, int max_scale);
 /* the aspect "Auto": the widescreen factor (aspect / (4/3)) of an output of
  * w x h (the window's client area; in fullscreen the monitor's mode),
  * clamped to 4:3 .. 32:9 (1 .. 2.6667).  Within DM_AUTO_SNAP (relative) of

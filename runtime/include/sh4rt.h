@@ -263,6 +263,10 @@ enum {
                           * overlay's of VBLANK (microseconds unless XInput stalls) */
     HOSTPROF_LOG,        /* the 5-s statistics lines at the start of an interval (stderr lock waits included) */
     HOSTPROF_INPUT_VB,   /* the part of HOSTPROF_INPUT inside pvr_vblank (already in VBLANK) */
+    /* parts of HOSTPROF_RENDER (Vulkan, the emulation thread only; already in RENDER) */
+    HOSTPROF_VK_PIPE,    /* pipelines built because a frame needed them */
+    HOSTPROF_VK_MEM,     /* GPU memory: images and buffers made or freed (texture images, trims, regrowths) */
+    HOSTPROF_VK_TEX,     /* texture texels copied into the staging buffer */
     HOSTPROF_COUNT
 };
 int64_t hostprof_ticks(void);                   /* QueryPerformanceCounter (0 off Windows) */
@@ -311,7 +315,7 @@ void stallwatch_work_end(void);
 int stallwatch_report(char *out, size_t cap, double work_ms);   /* length, 0 = nothing */
 int stallwatch_hard_faults(uint32_t *hard);                     /* 0 = not known */
 /* events counted per interval (shown on [stall] lines) */
-enum { HOSTCNT_TEX_DECODE, HOSTCNT_TEX_UPLOAD, HOSTCNT_GPU_REALLOC, HOSTCNT_PIPELINE, HOSTCNT_COUNT };
+enum { HOSTCNT_TEX_DECODE, HOSTCNT_TEX_UPLOAD, HOSTCNT_GPU_REALLOC, HOSTCNT_PIPELINE, HOSTCNT_GPU_FREE, HOSTCNT_COUNT };
 void hostprof_count(int kind, uint32_t n);
 /* dma.c: CH2 (TA/texture) and G2 DMA, and the TA end-of-list scanner */
 void dma_init(sh4_ctx *c);

@@ -39,9 +39,14 @@
  * the host clock: no sound, same consumer, for headless tests);
  * ILLBLEED_AUDIO_OUT_WAV=<path> records what the consumer hands the device
  * (with the null device, its starved gaps too, as silence).
+ *
+ * Menu sounds (ui_sound.h) are mixed into what the consumer hands the device,
+ * after the game's frames (never into the ring or the AICA); with the game's
+ * queue dry (paused under Settings) they add frames of their own.
  */
 #include "aica.h"
 #include "hostopt.h"
+#include "ui_sound.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -410,6 +415,7 @@ static DWORD WINAPI null_thread(LPVOID arg) {
         }
         uint32_t pad = (uint32_t)(written - played), avail = VDEV_BUFFER - pad;
         uint32_t n = consume(buf, avail, pad);
+        n = ui_sound_output(buf, n, avail, pad, C.state == C_BUFFERING);   /* menu sounds (ui_sound.h) */
         if (n) started = 1;
         tap(buf, n, gap);
         written += n;
@@ -472,6 +478,7 @@ static int device_session(HANDLE ready, int quiet) {
         hr = IAudioRenderClient_GetBuffer(rc, avail, &buf);
         if (FAILED(hr)) break;
         uint32_t n = consume((uint32_t *)buf, avail, pad);
+        n = ui_sound_output((uint32_t *)buf, n, avail, pad, C.state == C_BUFFERING);   /* menu sounds (ui_sound.h) */
         tap((const uint32_t *)buf, n, 0);
         IAudioRenderClient_ReleaseBuffer(rc, n, 0);
     }
@@ -531,6 +538,7 @@ int audio_out_init(void) {
     if (!g_thread) { g_enabled = 0; CloseHandle(ready); return -1; }
     WaitForSingleObject(ready, 3000);
     CloseHandle(ready);
+    if (g_enabled) ui_sound_game_start();   /* the game's own menu sounds, read on a thread of their own */
     return g_enabled ? 0 : -1;
 }
 

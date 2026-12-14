@@ -468,6 +468,16 @@ static int frag_room(target *tg, fragbuf *fb) {
     return 1;
 }
 
+/* A bounding box whose left edge is at or past the target's right side, or
+ * whose top is at or below the rows drawn, has no pixel there.  The box
+ * clamps below would say so too (floor(min) past the last column / row)
+ * except where min is 2^31 or more: (int)floorf then gives INT_MIN, and the
+ * scan walked the whole int range one pixel at a time (a sibling game's outdoor fight
+ * end: shadow volume triangles at x ~ 1e10, a 20 s render on 8 threads). */
+static inline int bbox_meets(float minx, float miny, uint32_t w, int row1) {
+    return !(minx >= (float)w) && !(miny >= (float)row1);
+}
+
 static void raster_tri(target *tg, const pvr_draw *d, uint32_t vi, int row0, int row1, uint32_t seq, fragbuf *fb,
                        const mvlists *ml) {
     const pvr_vertex *va = &tg->rl->verts[vi], *vb = va + 1, *vc = va + 2;
@@ -489,6 +499,7 @@ static void raster_tri(target *tg, const pvr_draw *d, uint32_t vi, int row0, int
     float minx = smin(ax, smin(bx, cx)), maxx = smax(ax, smax(bx, cx));
     float miny = smin(ay, smin(by, cy)), maxy = smax(ay, smax(by, cy));
     if (!(maxx >= minx) || !(maxy >= miny)) return;   /* NaN */
+    if (!bbox_meets(minx, miny, tg->w, row1)) return;
     int x0 = minx < 0 ? 0 : (int)floorf(minx);
     int x1 = maxx > (float)tg->w - 1 ? (int)tg->w - 1 : (int)ceilf(maxx);
     int y0 = miny < (float)row0 ? row0 : (int)floorf(miny);
@@ -633,6 +644,7 @@ static void mv_raster(target *tg, const pvr_mvtri *t, int vol, int row0, int row
     float minx = smin(ax, smin(bx, cx)), maxx = smax(ax, smax(bx, cx));
     float miny = smin(ay, smin(by, cy)), maxy = smax(ay, smax(by, cy));
     if (!(maxx >= minx) || !(maxy >= miny)) return;
+    if (!bbox_meets(minx, miny, tg->w, row1)) return;
     int x0 = minx < 0 ? 0 : (int)floorf(minx);
     int x1 = maxx > (float)tg->w - 1 ? (int)tg->w - 1 : (int)ceilf(maxx);
     int y0 = miny < (float)row0 ? row0 : (int)floorf(miny);

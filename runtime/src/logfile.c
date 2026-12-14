@@ -8,9 +8,11 @@
  *   ILLBLEED_LOG=0/none   no log file
  *
  * The previous session's log is kept as log.prev.txt (<name>.prev<ext>).  If
- * the error output already goes to a file (tools/play.ps1, `2> log.txt`),
- * that file is the log.  With a console or a pipe (a launcher reading the
- * output) the output is teed: the file first, then, through a bounded queue
+ * the error output already goes to the log file itself (tools/play.ps1:
+ * build\play\log.txt beside its ILLBLEED_VMU), that file is the log.  With a
+ * console, a pipe (a launcher reading the output) or another file (a
+ * launcher capturing it into its own file) the output is teed: the log file
+ * first, then, through a bounded queue
  * and a thread of its own, the original output (a stalled console drops
  * lines from the console, never from the file).  In every case fd 2 writes
  * into a 1 MiB pipe and a thread copies it to the file, so no write of the
@@ -43,6 +45,7 @@ static char g_log_path[1024];
 #include <windows.h>
 #include <fcntl.h>
 #include <io.h>
+#include <dbghelp.h>   /* the types only: dbghelp.dll is loaded on a crash */
 
 static HANDLE g_file = INVALID_HANDLE_VALUE, g_orig = INVALID_HANDLE_VALUE, g_rd = NULL, g_thread = NULL;
 static HANDLE g_path_h = INVALID_HANDLE_VALUE;   /* the open log file (not owned): its name now */
@@ -205,7 +208,85 @@ static void console_no_quick_edit(void) {
     CloseHandle(in);
 }
 
+/* "module+0xoffset" of a code address (symbolise with the build's .pdb) */
+static void crash_where(char *b, size_t n, DWORD64 a) {
+    HMODULE m = NULL;
+    char name[MAX_PATH] = "?";
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           (LPCSTR)(uintptr_t)a, &m) && m) {
+        char full[MAX_PATH];
+        DWORD k = GetModuleFileNameA(m, full, sizeof full);
+        if (k && k < sizeof full) {
+            const char *s = strrchr(full, '\\');
+            snprintf(name, sizeof name, "%s", s ? s + 1 : full);
+        }
+        snprintf(b, n, "%s+0x%llx", name, (unsigned long long)(a - (DWORD64)(uintptr_t)m));
+    } else
+        snprintf(b, n, "0x%llx", (unsigned long long)a);
+}
+
+/* An unhandled exception: its code, where, the address an access violation
+ * touched and the call stack unwound from the faulting context (seen in play-testing:
+ * a rare crash after a state load left nothing but the exit code) */
+static void crash_report(EXCEPTION_POINTERS *e) {
+    static volatile LONG once;
+    if (!e || !e->ExceptionRecord || InterlockedExchange(&once, 1)) return;
+    const EXCEPTION_RECORD *r = e->ExceptionRecord;
+    char where[300], line[2400];
+    crash_where(where, sizeof where, (DWORD64)(uintptr_t)r->ExceptionAddress);
+    int n = snprintf(line, sizeof line, "[crash] exception 0x%08lX at %s", (unsigned long)r->ExceptionCode, where);
+    if (r->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && r->NumberParameters >= 2 && n > 0 && n < (int)sizeof line)
+        n += snprintf(line + n, sizeof line - n, " (%s 0x%llx)",
+                      r->ExceptionInformation[0] == 0 ? "reading" : r->ExceptionInformation[0] == 8 ? "executing" : "writing",
+                      (unsigned long long)r->ExceptionInformation[1]);
+#if defined(_M_X64) || defined(__x86_64__)
+    if (e->ContextRecord && n > 0 && n < (int)sizeof line) {
+        CONTEXT ctx = *e->ContextRecord;
+        n += snprintf(line + n, sizeof line - n, "; stack");
+        for (int i = 0; i < 24 && ctx.Rip && n > 0 && n < (int)sizeof line - 80; i++) {
+            crash_where(where, sizeof where, ctx.Rip);
+            n += snprintf(line + n, sizeof line - n, " %s", where);
+            DWORD64 base = 0;
+            PRUNTIME_FUNCTION f = RtlLookupFunctionEntry(ctx.Rip, &base, NULL);
+            if (!f) {   /* a leaf function: the return address is at [rsp] */
+                if (!ctx.Rsp || IsBadReadPtr((const void *)(uintptr_t)ctx.Rsp, 8)) break;
+                ctx.Rip = *(const DWORD64 *)(uintptr_t)ctx.Rsp;
+                ctx.Rsp += 8;
+                continue;
+            }
+            void *hd = NULL;
+            DWORD64 est = 0;
+            RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, ctx.Rip, f, &ctx, &hd, &est, NULL);
+        }
+    }
+#endif
+    fprintf(stderr, "%s\n", line);
+    /* and a minidump beside the log (<log>.crash.dmp; ILLBLEED_CRASH_DUMP=0:
+     * none): the threads' stacks and registers, for a debugger with the .pdb */
+    const char *off = getenv("ILLBLEED_CRASH_DUMP");
+    const char *lp = sh4rt_log_path();
+    if ((off && off[0] == '0') || !lp) return;
+    char dmp[1100];
+    snprintf(dmp, sizeof dmp, "%s.crash.dmp", lp);
+    HMODULE dh = LoadLibraryA("dbghelp.dll");
+    typedef BOOL(WINAPI * mdw_fn)(HANDLE, DWORD, HANDLE, MINIDUMP_TYPE, PMINIDUMP_EXCEPTION_INFORMATION,
+                                  PMINIDUMP_USER_STREAM_INFORMATION, PMINIDUMP_CALLBACK_INFORMATION);
+    mdw_fn mdw = dh ? (mdw_fn)(void *)GetProcAddress(dh, "MiniDumpWriteDump") : NULL;
+    HANDLE f = mdw ? CreateFileA(dmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL)
+                   : INVALID_HANDLE_VALUE;
+    if (f == INVALID_HANDLE_VALUE) return;
+    MINIDUMP_EXCEPTION_INFORMATION mei;   /* 4-byte packed (dbghelp.h) */
+    mei.ThreadId = GetCurrentThreadId();
+    mei.ExceptionPointers = e;
+    mei.ClientPointers = FALSE;
+    BOOL ok = mdw(GetCurrentProcess(), GetCurrentProcessId(), f,
+                  (MINIDUMP_TYPE)(MiniDumpWithThreadInfo | MiniDumpWithIndirectlyReferencedMemory), &mei, NULL, NULL);
+    CloseHandle(f);
+    fprintf(stderr, "[crash] %s %s\n", ok ? "minidump written to" : "could not write the minidump", dmp);
+}
+
 static LONG WINAPI log_crash_filter(EXCEPTION_POINTERS *e) {
+    crash_report(e);
     sh4rt_log_flush();
     return g_prev_filter ? g_prev_filter(e) : EXCEPTION_CONTINUE_SEARCH;
 }
@@ -322,12 +403,40 @@ void sh4rt_log_init(void) {
     SetConsoleCtrlHandler(log_ctrl_handler, TRUE);
 }
 
+/* h is the file at path (both name the same file on disk) */
+static int same_file(HANDLE h, const char *path) {
+    HANDLE p = CreateFileA(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL, NULL);
+    if (p == INVALID_HANDLE_VALUE) return 0;
+    BY_HANDLE_FILE_INFORMATION a, b;
+    int same = GetFileInformationByHandle(h, &a) && GetFileInformationByHandle(p, &b) &&
+               a.dwVolumeSerialNumber == b.dwVolumeSerialNumber && a.nFileIndexHigh == b.nFileIndexHigh &&
+               a.nFileIndexLow == b.nFileIndexLow;
+    CloseHandle(p);
+    return same;
+}
+
 static void log_init_target(void) {
     const char *e = getenv("ILLBLEED_LOG");
     if (e && (!strcmp(e, "0") || !_stricmp(e, "none") || !_stricmp(e, "off"))) return;
     HANDLE eh = GetStdHandle(STD_ERROR_HANDLE);
     DWORD type = eh && eh != INVALID_HANDLE_VALUE ? GetFileType(eh) : FILE_TYPE_UNKNOWN;
-    if (type == FILE_TYPE_DISK && !(e && *e)) {      /* already a file: that is the log */
+    /* The error output already goes to a file.  When that file is the log
+     * itself (tools/play.ps1: build\play\log.txt beside its ILLBLEED_VMU) it
+     * stays the only log, as before.  Any other file (a launcher capturing
+     * the output into its own file, `2> out.txt`) is teed like a pipe or a
+     * console: saves\log.txt is still written, so a player's log is where
+     * the README and the bug report look for it (1.0.x: RecompLauncher). */
+    char want[1024];
+    want[0] = 0;
+    if (type == FILE_TYPE_DISK && !(e && *e)) {
+        char d[900];
+        if (default_dir(d, sizeof d) == 0) snprintf(want, sizeof want, "%s\\log.txt", d);
+        if (want[0] && same_file(eh, want)) want[0] = 0;
+    }
+    int stderr_is_log = type == FILE_TYPE_DISK && !(e && *e) && !want[0];
+stderr_file:
+    if (stderr_is_log) {      /* already the log file */
         WCHAR w[1024];
         DWORD n = GetFinalPathNameByHandleW(eh, w, 1024, FILE_NAME_NORMALIZED);
         if (n && n < 1024) {
@@ -354,6 +463,8 @@ static void log_init_target(void) {
     }
     if (e && *e) {
         snprintf(g_log_path, sizeof g_log_path, "%s", e);
+    } else if (want[0]) {
+        snprintf(g_log_path, sizeof g_log_path, "%s", want);
     } else {
         char d[900];
         if (default_dir(d, sizeof d) != 0) return;
@@ -374,6 +485,11 @@ static void log_init_target(void) {
     if (g_file == INVALID_HANDLE_VALUE) {
         fprintf(stderr, "[log] cannot write %s (error %lu): no log file\n", g_log_path, (unsigned long)GetLastError());
         g_log_path[0] = 0;
+        if (want[0]) {   /* the file the output already goes to stays the log, as before */
+            want[0] = 0;
+            stderr_is_log = 1;
+            goto stderr_file;
+        }
         return;
     }
     fflush(stderr);
@@ -418,7 +534,13 @@ static int log_pipe(HANDLE orig, int console) {
     }
     _close(fd);
     SetStdHandle(STD_ERROR_HANDLE, (HANDLE)_get_osfhandle(2));
-    if (keep != INVALID_HANDLE_VALUE) {
+    /* a file (a launcher capturing the output into its own file) is written
+     * by the copy thread itself, after the log file: a disk never stops
+     * reading as a console or a pipe can, and through the queue a burst
+     * bigger than it would be dropped from that file */
+    if (keep != INVALID_HANDLE_VALUE && GetFileType(keep) == FILE_TYPE_DISK) {
+        g_orig = keep;
+    } else if (keep != INVALID_HANDLE_VALUE) {
         g_orig = keep;
         InitializeCriticalSection(&g_con_lock);
         g_con_q = (char *)malloc(CON_QUEUE);

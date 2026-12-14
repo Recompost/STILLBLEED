@@ -59,7 +59,8 @@ extern const int kbm_default_bind[KA_COUNT];           /* packed */
  * attacks in a fight; up to v0.7.31 F was X and Space was A; F is now
  * unbound); Mouse1 context
  * (action exploring, attack in a fight; v0.7.15, before: Mouse1 attack);
- * Tab / M map; Esc / P start; R / Mouse3 re-centre; Mouse2 / V first person;
+ * Tab / M map; Esc / P start (Esc is taken by the quick menu first, overlay.cpp, so P
+ * is the one that reaches the game); R / Mouse3 re-centre; Mouse2 / V first person;
  * arrow keys D-pad */
 #define KBM_PACK2(a, b) ((a) | (b) << 8)
 #define KBM_PACK3(a, b, c) ((a) | (b) << 8 | (c) << 16)
@@ -136,7 +137,7 @@ typedef int (*kbm_down_fn)(void *user, int vk);
 void kbm_map(const int bind[KA_COUNT], kbm_down_fn down, void *user, int combat, kbm_pad *out);
 int kbm_action_held(const int bind[KA_COUNT], int action, kbm_down_fn down, void *user);
 /* The title screen's Start (1.0).  Illbleed's PRESS START BUTTON takes
- * only the Dreamcast's Start (Esc / P by default), which nobody guesses on a
+ * only the Dreamcast's Start (P by default; Esc opens the quick menu), which nobody guesses on a
  * PC.  There, and only there (title: titlereset.h TITLE_PRESS_START, from the
  * game's mode and title phase), every key or mouse button that gives the
  * Dreamcast A outside a fight also presses Start: the keys bound to Action

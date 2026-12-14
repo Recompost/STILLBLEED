@@ -114,7 +114,15 @@ VK_SWAPCHAIN_FUNCS(DECL)
 #define TEXEL_FMT VK_FORMAT_B8G8R8A8_UNORM   /* ARGB8888 little endian */
 
 typedef struct { VkBuffer buf; VkDeviceMemory mem; VkDeviceSize size; void *map; int coherent; } vbuf;
-typedef struct { VkImage img; VkDeviceMemory mem; VkImageView view; VkImageLayout layout; uint32_t w, h; } vimg;
+typedef struct {
+    VkImage img;
+    VkDeviceMemory mem;   /* its own allocation; VK_NULL_HANDLE when it lives in a texture pool block */
+    VkImageView view;
+    VkImageLayout layout;
+    uint32_t w, h;
+    uint32_t pool;        /* 1 + the pool block it lives in, 0 = its own allocation */
+    VkDeviceSize poff, psize;
+} vimg;
 
 typedef struct { float x, y, depth, w, z, u, v; uint32_t base, offset; float u2, v2; uint32_t base2, offset2; } gpu_vtx;
 /* flags2 / mv: frames with modifier volumes (pvr_mv.frag): the second set's
@@ -174,6 +182,8 @@ static struct {
     VkBuffer oit_frags, oit_heads;
     VkDeviceMemory oit_frags_mem, oit_heads_mem;
     uint32_t oit_cap;         /* fragments the buffer holds */
+    uint32_t oit_ahead;       /* a completed frame filled 3/4 of it: grow to this before the next (0 = no) */
+    uint32_t tex_trim_left;   /* stale textures still to free (tex_trim, a few a render) */
     VkDeviceSize oit_heads_size;
     vbuf oit_hdr;             /* host copy of the header (overflow check) */
     uint64_t oit_frames, oit_frags_total, oit_retries, tr_order_frames;
@@ -221,6 +231,7 @@ static struct {
     /* auto scale (scale 0) and anti-aliasing (display.h; see "Anti-aliasing") */
     uint32_t out_w, out_h;    /* the output the picture is shown at (pvr_vk_set_output) */
     unsigned last_scale;      /* the scale of the last frame without SSAA */
+    int integrated;           /* an integrated GPU: Auto renders at about the screen's own size (auto_scale) */
     uint32_t max_dim;         /* maxImageDimension2D */
     int aa;                   /* AA_* asked for */
     unsigned ms_counts;       /* sample counts usable for every MSAA attachment and read */
@@ -334,6 +345,27 @@ static double now_ms(void) {
 #endif
 }
 
+/* host time of the render's parts for the [stallwatch] / [stall] lines
+ * (sh4rt.h HOSTPROF_VK_*): counted on the thread that renders only (spg.c's
+ * totals are that thread's; the presenter and the warm-up thread make their
+ * own images and pipelines).  Nested parts count once (the outermost). */
+static unsigned long g_render_tid;   /* the thread of the last render_into */
+static int g_vkprof_depth;
+typedef struct { int64_t t0; int on; } vkprof;
+static vkprof vkprof_begin(void) {
+    vkprof p = {0, 0};
+#ifdef _WIN32
+    if (g_render_tid && GetCurrentThreadId() == g_render_tid) {
+        p.on = 1;
+        if (g_vkprof_depth++ == 0) p.t0 = hostprof_ticks();
+    }
+#endif
+    return p;
+}
+static void vkprof_end(int kind, vkprof p) {
+    if (p.on && --g_vkprof_depth == 0) hostprof_add(kind, hostprof_ticks() - p.t0);
+}
+
 static int mem_type(uint32_t bits, VkMemoryPropertyFlags want, uint32_t *out) {
     VkPhysicalDeviceMemoryProperties p;
     vkGetPhysicalDeviceMemoryProperties(g.phys, &p);
@@ -343,14 +375,25 @@ static int mem_type(uint32_t bits, VkMemoryPropertyFlags want, uint32_t *out) {
 }
 
 static void buf_free(vbuf *b) {
+    vkprof pf = vkprof_begin();
+    if (pf.on && b->mem) hostprof_count(HOSTCNT_GPU_FREE, 1);
     if (b->map) vkUnmapMemory(g.dev, b->mem);
     if (b->buf) vkDestroyBuffer(g.dev, b->buf, NULL);
     if (b->mem) vkFreeMemory(g.dev, b->mem, NULL);
     memset(b, 0, sizeof *b);
+    vkprof_end(HOSTPROF_VK_MEM, pf);
 }
 /* host-visible, persistently mapped; readback buffers prefer cached memory
  * (CPU reads from write-combined memory are very slow) */
+static int buf_make_(vbuf *b, VkDeviceSize size, VkBufferUsageFlags usage, int readback);
 static int buf_make(vbuf *b, VkDeviceSize size, VkBufferUsageFlags usage, int readback) {
+    vkprof pf = vkprof_begin();
+    if (pf.on) hostprof_count(HOSTCNT_GPU_REALLOC, 1);
+    int ok = buf_make_(b, size, usage, readback);
+    vkprof_end(HOSTPROF_VK_MEM, pf);
+    return ok;
+}
+static int buf_make_(vbuf *b, VkDeviceSize size, VkBufferUsageFlags usage, int readback) {
     VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bi.size = size;
     bi.usage = usage;
@@ -391,11 +434,129 @@ static void buf_invalidate(const vbuf *b) {
     vkInvalidateMappedMemoryRanges(g.dev, 1, &r);
 }
 
+/* Texture memory pool.  Each texture used to be its own vkAllocateMemory and
+ * vkFreeMemory, and those are kernel calls: an area change's 170-220 new
+ * textures held a render 41-49 ms in allocations, and freeing a scene's worth
+ * held one 20-45 ms (more on a loaded machine; the play-test stalls
+ * with win32u!NtGdiDdDDIDestroyAllocation2 on the stack).  Textures are now
+ * slices of TP_BLOCK device-local blocks (first fit, freed ranges merged), so
+ * a texture costs the driver only its image and view; blocks are kept for the
+ * session.  Images that need more than a quarter of a block, or when blocks
+ * run out, get their own allocation as before.  Emulation thread only. */
+#define TP_BLOCK ((VkDeviceSize)64 << 20)
+#define TP_BLOCKS 48
+typedef struct { VkDeviceSize off, size; } tp_range;
+typedef struct {
+    VkDeviceMemory mem;
+    uint32_t type;
+    tp_range *fr;     /* free ranges, sorted by offset, never touching */
+    uint32_t nfr, cap;
+} tp_block;
+static tp_block g_tp[TP_BLOCKS];
+static uint32_t g_ntp;
+
+static int tp_insert(tp_block *b, uint32_t at, VkDeviceSize off, VkDeviceSize size) {
+    if (b->nfr == b->cap) {
+        uint32_t n = b->cap ? b->cap * 2 : 32;
+        tp_range *nr = (tp_range *)realloc(b->fr, n * sizeof *nr);
+        if (!nr) return 0;
+        b->fr = nr;
+        b->cap = n;
+    }
+    memmove(&b->fr[at + 1], &b->fr[at], (b->nfr - at) * sizeof *b->fr);
+    b->fr[at].off = off;
+    b->fr[at].size = size;
+    b->nfr++;
+    return 1;
+}
+/* a slice of block b for req, or 0 */
+static int tp_take(uint32_t bi, const VkMemoryRequirements *req, VkDeviceSize *off) {
+    tp_block *b = &g_tp[bi];
+    const VkDeviceSize al = req->alignment ? req->alignment : 1;
+    for (uint32_t i = 0; i < b->nfr; i++) {
+        const VkDeviceSize r0 = b->fr[i].off, r1 = r0 + b->fr[i].size, a = (r0 + al - 1) / al * al;
+        if (a + req->size > r1) continue;
+        const VkDeviceSize e = a + req->size;
+        if (a > r0) {   /* the gap before stays free; the rest after it */
+            b->fr[i].size = a - r0;
+            if (e < r1 && !tp_insert(b, i + 1, e, r1 - e)) { b->fr[i].size = r1 - r0; return 0; }
+        } else if (e < r1) {
+            b->fr[i].off = e;
+            b->fr[i].size = r1 - e;
+        } else {
+            memmove(&b->fr[i], &b->fr[i + 1], (b->nfr - i - 1) * sizeof *b->fr);
+            b->nfr--;
+        }
+        *off = a;
+        return 1;
+    }
+    return 0;
+}
+static void tp_give(uint32_t bi, VkDeviceSize off, VkDeviceSize size) {
+    tp_block *b = &g_tp[bi];
+    uint32_t i = 0;
+    while (i < b->nfr && b->fr[i].off < off) i++;
+    const int prev = i > 0 && b->fr[i - 1].off + b->fr[i - 1].size == off;
+    const int next = i < b->nfr && off + size == b->fr[i].off;
+    if (prev && next) {
+        b->fr[i - 1].size += size + b->fr[i].size;
+        memmove(&b->fr[i], &b->fr[i + 1], (b->nfr - i - 1) * sizeof *b->fr);
+        b->nfr--;
+    } else if (prev) b->fr[i - 1].size += size;
+    else if (next) { b->fr[i].off = off; b->fr[i].size += size; }
+    else if (!tp_insert(b, i, off, size)) {}   /* no memory for the list: the range is lost, not reused */
+}
+static int mem_type(uint32_t bits, VkMemoryPropertyFlags want, uint32_t *out);
+/* binds im->img into a pool block: 1 when done */
+static int tp_bind(vimg *im, const VkMemoryRequirements *req) {
+    if (req->size > TP_BLOCK / 4) return 0;
+    for (int pass = 0; pass < 2; pass++) {
+        for (uint32_t bi = 0; bi < g_ntp; bi++) {
+            VkDeviceSize off;
+            if (!((req->memoryTypeBits >> g_tp[bi].type) & 1) || !tp_take(bi, req, &off)) continue;
+            if (vkBindImageMemory(g.dev, im->img, g_tp[bi].mem, off) != VK_SUCCESS) { tp_give(bi, off, req->size); return 0; }
+            im->pool = bi + 1;
+            im->poff = off;
+            im->psize = req->size;
+            return 1;
+        }
+        if (pass || g_ntp == TP_BLOCKS) return 0;
+        tp_block nb = {0};
+        VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        ai.allocationSize = TP_BLOCK;
+        if (!mem_type(req->memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &ai.memoryTypeIndex) ||
+            vkAllocateMemory(g.dev, &ai, NULL, &nb.mem) != VK_SUCCESS)
+            return 0;
+        hostprof_count(HOSTCNT_GPU_REALLOC, 1);
+        nb.type = ai.memoryTypeIndex;
+        g_tp[g_ntp] = nb;
+        if (!tp_insert(&g_tp[g_ntp], 0, 0, TP_BLOCK)) { vkFreeMemory(g.dev, nb.mem, NULL); g_tp[g_ntp].mem = VK_NULL_HANDLE; return 0; }
+        g_ntp++;
+    }
+    return 0;
+}
+/* img_make: the next image may live in a pool block (textures).  Set and
+ * taken on the render thread only: the presenter makes images on its own
+ * thread, and the pool has no lock */
+static int g_img_pooled;
+static int img_take_pooled(void) {
+#ifdef _WIN32
+    if (!g_render_tid || GetCurrentThreadId() != g_render_tid) return 0;
+#endif
+    const int p = g_img_pooled;
+    g_img_pooled = 0;
+    return p;
+}
+
 static void img_free(vimg *im) {
+    vkprof pf = vkprof_begin();
+    if (pf.on && im->mem) hostprof_count(HOSTCNT_GPU_FREE, 1);
     if (im->view) vkDestroyImageView(g.dev, im->view, NULL);
     if (im->img) vkDestroyImage(g.dev, im->img, NULL);
     if (im->mem) vkFreeMemory(g.dev, im->mem, NULL);
+    if (im->pool) tp_give(im->pool - 1, im->poff, im->psize);   /* after the image is gone */
     memset(im, 0, sizeof *im);
+    vkprof_end(HOSTPROF_VK_MEM, pf);
 }
 static int img_make_ms(vimg *im, uint32_t w, uint32_t h, uint32_t levels, VkFormat fmt, VkImageUsageFlags usage,
                        VkImageAspectFlags aspect, int samples);
@@ -403,10 +564,21 @@ static int img_make(vimg *im, uint32_t w, uint32_t h, uint32_t levels, VkFormat 
                     VkImageAspectFlags aspect) {
     return img_make_ms(im, w, h, levels, fmt, usage, aspect, 1);
 }
+static int img_make_ms_(vimg *im, uint32_t w, uint32_t h, uint32_t levels, VkFormat fmt, VkImageUsageFlags usage,
+                        VkImageAspectFlags aspect, int samples);
 /* samples > 1: a multisampled image (one level) */
 static int img_make_ms(vimg *im, uint32_t w, uint32_t h, uint32_t levels, VkFormat fmt, VkImageUsageFlags usage,
                        VkImageAspectFlags aspect, int samples) {
+    vkprof pf = vkprof_begin();
+    int ok = img_make_ms_(im, w, h, levels, fmt, usage, aspect, samples);
+    if (pf.on && !im->pool) hostprof_count(HOSTCNT_GPU_REALLOC, 1);   /* pool slices are no driver allocation */
+    vkprof_end(HOSTPROF_VK_MEM, pf);
+    return ok;
+}
+static int img_make_ms_(vimg *im, uint32_t w, uint32_t h, uint32_t levels, VkFormat fmt, VkImageUsageFlags usage,
+                        VkImageAspectFlags aspect, int samples) {
     memset(im, 0, sizeof *im);
+    const int pooled = img_take_pooled() && samples <= 1;   /* taken first: a failed create does not leave it set */
     VkImageCreateInfo ii = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ii.imageType = VK_IMAGE_TYPE_2D;
     ii.format = fmt;
@@ -424,7 +596,8 @@ static int img_make_ms(vimg *im, uint32_t w, uint32_t h, uint32_t levels, VkForm
     vkGetImageMemoryRequirements(g.dev, im->img, &req);
     VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     ai.allocationSize = req.size;
-    if (!mem_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &ai.memoryTypeIndex) ||
+    if (pooled && tp_bind(im, &req)) {}
+    else if (!mem_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &ai.memoryTypeIndex) ||
         vkAllocateMemory(g.dev, &ai, NULL, &im->mem) != VK_SUCCESS ||
         vkBindImageMemory(g.dev, im->img, im->mem, 0) != VK_SUCCESS) {
         img_free(im);
@@ -533,17 +706,22 @@ static void genmip_upload(VkCommandBuffer cmd, vimg *im, uint32_t w, uint32_t h,
     im->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 }/* device-local buffer (no host access) */
 static void dbuf_free(VkBuffer *b, VkDeviceMemory *m) {
+    vkprof pf = vkprof_begin();
+    if (pf.on && *m) hostprof_count(HOSTCNT_GPU_FREE, 1);
     if (*b) vkDestroyBuffer(g.dev, *b, NULL);
     if (*m) vkFreeMemory(g.dev, *m, NULL);
     *b = VK_NULL_HANDLE;
     *m = VK_NULL_HANDLE;
+    vkprof_end(HOSTPROF_VK_MEM, pf);
 }
 static int dbuf_make_(VkBuffer *b, VkDeviceMemory *m, VkDeviceSize size, VkBufferUsageFlags usage);
 static int dbuf_make(VkBuffer *b, VkDeviceMemory *m, VkDeviceSize size, VkBufferUsageFlags usage) {
-    hostprof_count(HOSTCNT_GPU_REALLOC, 1);
+    vkprof pf = vkprof_begin();
+    if (pf.on) hostprof_count(HOSTCNT_GPU_REALLOC, 1);
     double t0 = now_ms();
     int ok = dbuf_make_(b, m, size, usage);
     double dt = now_ms() - t0;
+    vkprof_end(HOSTPROF_VK_MEM, pf);
     if (dt >= 2.0)   /* see realloc_note */
         fprintf(stderr, "[vk] device buffer of %.1f MiB made in %.1f ms%s\n", (double)size / 1048576.0, dt, ok ? "" : " (failed)");
     return ok;
@@ -761,6 +939,7 @@ static int init_device(void) {
                     g.family = q;
                     nqueues = qs[q].queueCount;
                     snprintf(g.name, sizeof g.name, "%s", p.deviceName);
+                    g.integrated = p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
                     break;
                 }
         }
@@ -1098,7 +1277,13 @@ static int init_device(void) {
  * once (compare-exchange) and the loser of a race destroys its copy. */
 static VkPipelineCache pc_cache(void);
 static void pc_note(int kind, int idx);   /* a pipeline the emulation thread had to create */
-enum { PCK_MAIN, PCK_MV_OP, PCK_MV_TR, PCK_MV_MISC, PCK_KINDS };
+/* MSAA kinds: the ms_* slots, per sample shading (_SS), at the sample count of
+ * the setting; the warm-up builds them at the count asked for at start */
+enum { PCK_MAIN, PCK_MV_OP, PCK_MV_TR, PCK_MV_MISC, PCK_MS_MAIN, PCK_MS_MAIN_SS, PCK_MS_MV_OP, PCK_MS_MV_OP_SS, PCK_MS_MV_TR,
+       PCK_MS_MV_TR_SS, PCK_MS_MV_MISC, PCK_KINDS };
+#ifdef _WIN32
+static SRWLOCK g_ms_lock = SRWLOCK_INIT;   /* the warm-up thread publishing into ms_* against ms_pipes_free */
+#endif
 static VkPipeline slot_get(VkPipeline *slot) {
 #ifdef _WIN32
     return (VkPipeline)InterlockedCompareExchangePointer((PVOID volatile *)slot, NULL, NULL);
@@ -1120,25 +1305,29 @@ static VkPipeline slot_publish(VkPipeline *slot, VkPipeline p) {
 
 static VkPipeline build_pipeline(int key);
 static VkPipeline build_pipeline_ex(int key, int samples, int ss);
-static void pc_touch(void);
 /* blend: 0 none, 1 hardware blend src/dst, 2 per-pixel list building (OIT_PIPE);
  * ss: punch-through under MSAA, shaded per sample (its alpha test per sample) */
 static VkPipeline pipeline(int blend, unsigned src, unsigned dst, int ss) {
     int key = blend == 2 ? OIT_PIPE : blend ? 1 + (int)(src & 7) * 8 + (int)(dst & 7) : 0;
     if (g.fms > 1) {   /* MSAA: built on first use for this sample count (the emulation thread only) */
-        VkPipeline *s = &g.ms_pipes[ss ? 1 : 0][key];
-        if (!*s) {
+        VkPipeline *s = &g.ms_pipes[ss ? 1 : 0][key], p = slot_get(s);
+        if (!p) {
             hostprof_count(HOSTCNT_PIPELINE, 1);
-            *s = build_pipeline_ex(key, g.fms, ss);
-            pc_touch();
+            pc_note(ss ? PCK_MS_MAIN_SS : PCK_MS_MAIN, key);
+            vkprof pf = vkprof_begin();
+            p = slot_publish(s, build_pipeline_ex(key, g.fms, ss));
+            vkprof_end(HOSTPROF_VK_PIPE, pf);
         }
-        return *s;
+        return p;
     }
     VkPipeline p = slot_get(&g.pipes[key]);
     if (p) return p;
     hostprof_count(HOSTCNT_PIPELINE, 1);
     pc_note(PCK_MAIN, key);
-    return slot_publish(&g.pipes[key], build_pipeline(key));
+    vkprof pf = vkprof_begin();
+    p = slot_publish(&g.pipes[key], build_pipeline(key));
+    vkprof_end(HOSTPROF_VK_PIPE, pf);
+    return p;
 }
 /* the pipeline of g.pipes[key] (any thread) */
 static VkPipeline build_pipeline(int key) { return build_pipeline_ex(key, 1, 0); }
@@ -1249,12 +1438,18 @@ static VkPipeline mv_pipeline_ss(int kind, int blend, unsigned src, unsigned dst
         VkPipeline *s = kind == MVP_OP ? &g.ms_mv_op[k][blend ? 1 + (int)(src & 7) * 8 + (int)(dst & 7) : 0]
                       : kind == MVP_TR ? &g.ms_mv_tr[k][blend == 2 ? OIT_PIPE : blend ? 1 + (int)(src & 7) * 8 + (int)(dst & 7) : 0]
                       : kind == MVP_LIST ? &g.mv_list_noatt : &g.ms_mv_misc[kind];
-        if (!*s) {
+        VkPipeline p = slot_get(s);
+        if (!p) {
             hostprof_count(HOSTCNT_PIPELINE, 1);
-            *s = build_mv_pipeline_ex(kind, blend, src, dst, g.fms, ss);
-            pc_touch();
+            pc_note(kind == MVP_OP ? PCK_MS_MV_OP + k : kind == MVP_TR ? PCK_MS_MV_TR + k : PCK_MS_MV_MISC,
+                    kind == MVP_OP ? (blend ? 1 + (int)(src & 7) * 8 + (int)(dst & 7) : 0)
+                    : kind == MVP_TR ? (blend == 2 ? OIT_PIPE : blend ? 1 + (int)(src & 7) * 8 + (int)(dst & 7) : 0)
+                                     : kind);
+            vkprof pf = vkprof_begin();
+            p = slot_publish(s, build_mv_pipeline_ex(kind, blend, src, dst, g.fms, ss));
+            vkprof_end(HOSTPROF_VK_PIPE, pf);
         }
-        return *s;
+        return p;
     }
     VkPipeline *slot;
     int pk, idx;
@@ -1268,7 +1463,10 @@ static VkPipeline mv_pipeline_ss(int kind, int blend, unsigned src, unsigned dst
     if (p) return p;
     hostprof_count(HOSTCNT_PIPELINE, 1);
     pc_note(pk, idx);
-    return slot_publish(slot, build_mv_pipeline(kind, blend, src, dst));
+    vkprof pf = vkprof_begin();
+    p = slot_publish(slot, build_mv_pipeline(kind, blend, src, dst));
+    vkprof_end(HOSTPROF_VK_PIPE, pf);
+    return p;
 }
 static VkPipeline mv_pipeline(int kind, int blend, unsigned src, unsigned dst) {
     return mv_pipeline_ss(kind, blend, src, dst, 0);
@@ -1426,7 +1624,7 @@ static VkPipeline build_mv_pipeline_ex(int kind, int blend, unsigned src, unsign
  * drops the cache data and keeps the key list (the keys are ours).
  * ---------------------------------------------------------------------- */
 #define PC_MAGIC "ILBPIPE1"
-#define PC_LAYOUT 1u   /* bump when the meaning of a key (slot index) changes */
+#define PC_LAYOUT 2u   /* bump when the meaning of a key (slot index) changes (2: MSAA kinds) */
 typedef struct {
     char magic[8];
     uint32_t layout, vendor, device, driver;
@@ -1442,6 +1640,7 @@ static struct {
     uint64_t keys[PCK_KINDS][2];
     volatile long dirty;
     uint32_t loaded_keys, warmed;
+    int ms_s;                 /* MSAA sample count the warm-up builds the MSAA kinds at (1: none) */
     int had_data;             /* the cache started from the file's data */
     double warm_ms;
 #ifdef _WIN32
@@ -1563,11 +1762,44 @@ static DWORD WINAPI pc_thread(LPVOID arg) {
                 p = build_mv_pipeline(k == PCK_MV_OP ? MVP_OP : MVP_TR, blend, src, dst);
                 break;
             }
-            default:
+            case PCK_MV_MISC:
                 if (!g.mv_ok || i >= 7 || i == MVP_OP || i == MVP_TR || slot_get(&g.mv_misc[i])) break;
                 slot = &g.mv_misc[i];
                 p = build_mv_pipeline(i, 0, 0, 0);
                 break;
+            default: {   /* MSAA, at the sample count asked for at start (PC.ms_s) */
+                const int s = PC.ms_s, ss = k == PCK_MS_MAIN_SS || k == PCK_MS_MV_OP_SS || k == PCK_MS_MV_TR_SS;
+                if (s <= 1) break;
+                if (k == PCK_MS_MAIN || k == PCK_MS_MAIN_SS) {
+                    if (i > OIT_PIPE || (i == OIT_PIPE && !g.oit_ok)) break;
+                    slot = &g.ms_pipes[ss][i];
+                    if (slot_get(slot)) { slot = NULL; break; }
+                    p = build_pipeline_ex(i, s, ss);
+                } else if (k == PCK_MS_MV_MISC) {
+                    if (!g.mv_ok || i >= 7 || i == MVP_OP || i == MVP_TR) break;
+                    slot = i == MVP_LIST ? &g.mv_list_noatt : &g.ms_mv_misc[i];
+                    if (slot_get(slot)) { slot = NULL; break; }
+                    p = build_mv_pipeline_ex(i, 0, 0, 0, s, 0);
+                } else {
+                    const int op = k == PCK_MS_MV_OP || k == PCK_MS_MV_OP_SS;
+                    if (!g.mv_ok || i > (op ? 64 : OIT_PIPE)) break;
+                    slot = op ? &g.ms_mv_op[ss][i] : &g.ms_mv_tr[ss][i];
+                    if (slot_get(slot)) { slot = NULL; break; }
+                    int blend = i == OIT_PIPE ? 2 : i ? 1 : 0;
+                    unsigned src = blend == 1 ? (unsigned)(i - 1) / 8 : 0, dst = blend == 1 ? (unsigned)(i - 1) % 8 : 0;
+                    p = build_mv_pipeline_ex(op ? MVP_OP : MVP_TR, blend, src, dst, s, ss);
+                }
+                /* published only while the ms_* slots are still for s (the
+                 * emulation thread empties them under the lock when the count changes) */
+                AcquireSRWLockExclusive(&g_ms_lock);
+                if (p && g.ms_built == s) {
+                    slot_publish(slot, p);
+                    PC.warmed++;
+                } else if (p) vkDestroyPipeline(g.dev, p, NULL);
+                ReleaseSRWLockExclusive(&g_ms_lock);
+                slot = NULL;
+                break;
+            }
             }
             if (slot && p) {
                 slot_publish(slot, p);
@@ -1638,6 +1870,13 @@ static void pc_start(void) {
     for (int k = 0; k < PCK_KINDS; k++)
         for (int i = 0; i < 128; i++) PC.loaded_keys += (uint32_t)((PC.keys[k][i >> 6] >> (i & 63)) & 1);
     fprintf(stderr, "[vk] pipeline cache %s: %s, %u pipelines listed\n", PC.path, why, PC.loaded_keys);
+    /* the MSAA kinds are built at the setting's sample count; the ms_* slots
+     * start as being for it, so the first frame's ms_ensure keeps them */
+    {
+        const int want = dm_aa_samples(g.aa), s = want > 1 ? dm_clamp_samples(want, g.ms_counts) : 1;
+        PC.ms_s = s > 1 ? s : 1;
+        if (PC.ms_s > 1 && !g.ms_built) g.ms_built = PC.ms_s;
+    }
     PC.event = CreateEventA(NULL, FALSE, FALSE, NULL);
     PC.state = 1;
     atexit(pc_atexit);
@@ -1652,16 +1891,9 @@ static void pc_note(int kind, int idx) {
     InterlockedExchange(&PC.dirty, 1);
     if (PC.event) SetEvent(PC.event);
 }
-/* a pipeline outside the key list (MSAA) was built: save the cache data */
-static void pc_touch(void) {
-    if (PC.state <= 0) return;
-    InterlockedExchange(&PC.dirty, 1);
-    if (PC.event) SetEvent(PC.event);
-}
 #else
 static void pc_start(void) {}
 static void pc_note(int kind, int idx) { (void)kind; (void)idx; }
-static void pc_touch(void) {}
 #endif
 
 static int available(void) {
@@ -1732,16 +1964,32 @@ static gtex *tex_add(uint64_t key) {
     return t;
 }
 /* runs when a render completes: renders still in flight used their
- * textures within the last RF_MAX frames, which are kept */
+ * textures within the last RF_MAX frames, which are kept.  Textures unused
+ * for 600 frames are freed TEX_FREE_PER_RENDER a render: freeing a scene's
+ * worth at once (180-260 after an area change, then each its own device
+ * allocation) held a render 20-45 ms in the driver (play-test:
+ * win32u!NtGdiDdDDIDestroyAllocation2 on the stack, audio underruns); pool
+ * slices (tp_bind) make a free cheap, and the spreading keeps the image
+ * destroys few a frame.  Over 3000 textures, everything unused since the
+ * frames in flight goes at once. */
+#define TEX_FREE_PER_RENDER 4
 static void tex_trim(void) {
     int over = g.ntex > 3000;   /* stay well below drivers' allocation-count limits */
-    if (!over && (g.frame % 64)) return;
+    if (!over && !g.tex_trim_left && (g.frame % 64)) return;
     uint64_t keep = over ? RF_MAX + 2 : 600;
-    uint32_t j = 0;
+    uint32_t j = 0, freed = 0, left = 0;
     for (uint32_t i = 0; i < g.ntex; i++) {
-        if (g.frame - g.tex[i].last_use > keep) img_free(&g.tex[i].im);
-        else g.tex[j++] = g.tex[i];
+        if (g.frame - g.tex[i].last_use > keep) {
+            if (over || freed < TEX_FREE_PER_RENDER) {
+                img_free(&g.tex[i].im);
+                freed++;
+                continue;
+            }
+            left++;
+        }
+        g.tex[j++] = g.tex[i];
     }
+    g.tex_trim_left = left;
     if (j != g.ntex) { g.ntex = j; tidx_rebuild(); }
 }
 
@@ -1755,7 +2003,6 @@ static void tex_trim(void) {
  * heavy scene switches had 25-30 ms render stalls that these could not be
  * told apart from) */
 static void realloc_note(const char *what, uint32_t w, uint32_t h, double t0) {
-    hostprof_count(HOSTCNT_GPU_REALLOC, 1);
     double dt = now_ms() - t0;
     if (dt >= 2.0) fprintf(stderr, "[vk] %s made again at %ux%u: %.1f ms (the wait for the idle GPU included)\n", what, w, h, dt);
 }
@@ -1836,14 +2083,18 @@ static uint64_t vram_bytes(void) {
     }
     return v;
 }
-/* the pre-size limit for a W x H picture: two layers of fragments, at least
- * OIT_PRESIZE_MAX, at most a quarter of the GPU's memory and oit_ensure's
- * 2 GiB.  A fixed 512 MiB was 0.64 of a layer at 4x + SSAA 2x (6826 x 3840,
- * 26 MP), where a corridor of HH00A puts 17-27 M fragments in the lists: each
- * new peak overflowed, regrew by 25 % and drew 2-6 frames again synchronously
- * (graphics.md "Per-pixel list overflow at 26 MP"). */
+/* the pre-size limit for a W x H picture: OIT_PRESIZE_LAYERS layers of
+ * fragments, at least OIT_PRESIZE_MAX, at most a quarter of the GPU's memory
+ * and oit_ensure's 2 GiB.  A fixed 512 MiB was 0.64 of a layer at 4x + SSAA
+ * 2x (6826 x 3840, 26 MP), where a corridor of HH00A puts 17-27 M fragments
+ * in the lists: each new peak overflowed, regrew by 25 % and drew 2-6 frames
+ * again synchronously (graphics.md "Per-pixel list overflow at 26 MP").  Two
+ * layers were too few at 3x + MSAA 4x (2560 x 1440): a sibling game's snowfield put 17.1 M
+ * fragments (4.6 a pixel) into a 16.8 M buffer, and two frames were drawn
+ * again (a 58 ms frame and an audio underrun, 0.3.0 play-test). */
+#define OIT_PRESIZE_LAYERS 8
 static uint64_t oit_presize_max(uint32_t W, uint32_t H) {
-    uint64_t m = (uint64_t)W * H * 2;
+    uint64_t m = (uint64_t)W * H * OIT_PRESIZE_LAYERS;
     const uint64_t vram = vram_bytes();
     if (vram && m > vram / 4 / OIT_FRAG_BYTES) m = vram / 4 / OIT_FRAG_BYTES;
     if (m > (1u << 26)) m = 1u << 26;
@@ -2476,7 +2727,16 @@ static int ms_ensure(uint32_t W, uint32_t H, int s, int mv) {
         img_free(&g.ms_depth);
         img_free(&g.ms_ds);
         img_free(&g.ms_alt);
-        if (g.ms_built != s) { ms_pipes_free(); g.ms_built = s; }
+        if (g.ms_built != s) {
+#ifdef _WIN32
+            AcquireSRWLockExclusive(&g_ms_lock);
+#endif
+            ms_pipes_free();
+            g.ms_built = s;
+#ifdef _WIN32
+            ReleaseSRWLockExclusive(&g_ms_lock);
+#endif
+        }
         ok = img_make_ms(&g.ms_color, W, H, 1, COLOR_FMT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                          VK_IMAGE_ASPECT_COLOR_BIT, s);
     }
@@ -2505,13 +2765,27 @@ static int ms_ensure(uint32_t W, uint32_t H, int s, int mv) {
     }
     return ok;
 }
+/* Auto's scale for an output of w x h: the smallest that covers it; on an
+ * integrated GPU (handhelds, laptops) the nearest to it, so a 1080-line
+ * screen renders at 2x, not 3x (display.h dm_auto_scale_light).
+ * ILLBLEED_GPU_CLASS=integrated / discrete overrides the device's type. */
+static unsigned auto_scale(uint32_t w, uint32_t h) {
+    static int light = -1;
+    if (light < 0) {
+        const char *e = getenv("ILLBLEED_GPU_CLASS");
+        light = e && !strcmp(e, "integrated") ? 1 : e && !strcmp(e, "discrete") ? 0 : g.integrated;
+        if (light) fprintf(stderr, "[vk] integrated GPU: Auto internal resolution is the nearest to the screen's\n");
+    }
+    return light ? (unsigned)dm_auto_scale_light((int)w, (int)h, pvr_wide_factor(), 8)
+                 : (unsigned)dm_auto_scale((int)w, (int)h, pvr_wide_factor(), 8);
+}
 /* the picture width at a scale (widescreen columns included) */
 static uint32_t frame_width(uint32_t w, float wide, unsigned s) { return w * s + 2 * pvr_wide_pad(w, wide, s); }
 /* the scale a game frame renders at: the setting (0 = auto from the output
  * size and the display aspect), doubled for SSAA within the image size limit */
 static unsigned frame_scale(const pvr_rlist *rl) {
     unsigned s = g.scale;
-    if (!s) s = g.out_w && g.out_h ? (unsigned)dm_auto_scale((int)g.out_w, (int)g.out_h, pvr_wide_factor(), 8) : 2;
+    if (!s) s = g.out_w && g.out_h ? auto_scale(g.out_w, g.out_h) : 2;
     g.last_scale = s;
     if (dm_aa_ssaa(g.aa) > 1) {
         uint32_t lim = g.max_dim ? g.max_dim : 16384;
@@ -2532,6 +2806,9 @@ static unsigned frame_scale(const pvr_rlist *rl) {
  * 1), defer = 1 returns 2 with the work in flight (pvr_vk_finish completes
  * it).  0 = failed. */
 static int render_into(const pvr_rlist *rl, int si, unsigned scale, uint32_t *rgba, uint32_t *high, int defer) {
+#ifdef _WIN32
+    g_render_tid = GetCurrentThreadId();
+#endif
     if (!available()) return 0;
     double t_start = g.profile ? now_ms() : 0;
     if (scale < 1) scale = 1;
@@ -2569,6 +2846,10 @@ static int render_into(const pvr_rlist *rl, int si, unsigned scale, uint32_t *rg
             if (oit_want < (uint64_t)W * H * 4) oit_want = (uint64_t)W * H * 4;
             if (oit_want > lim) oit_want = lim;
         }
+        /* a recent frame used over 3/4 of the buffer: grow now, before
+         * recording, rather than overflow and draw a frame again */
+        if (g.oit_ahead > g.oit_cap && g.oit_ahead > oit_want) oit_want = g.oit_ahead;
+        g.oit_ahead = 0;
     }
     if (oit && !oit_ensure(W, H, oit_want) && !(oit_want && oit_ensure(W, H, 0))) {   /* too big: overflow + regrow */
         static int warned;
@@ -2747,6 +3028,7 @@ static int render_into(const pvr_rlist *rl, int si, unsigned scale, uint32_t *rg
         if (!gt || !gt->im.img) {
             if (!gt) gt = tex_add(key);
             uint32_t levels = gen ? genmip_levels(t->width, t->height) : t->levels;
+            g_img_pooled = 1;
             if (!img_make(&gt->im, t->width, t->height, levels, TEXEL_FMT,
                           VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                               (gen ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0),
@@ -2935,6 +3217,7 @@ static int render_into(const pvr_rlist *rl, int si, unsigned scale, uint32_t *rg
         at += 16;
         g.white_ready = 1;   /* later renders run after this one on the queue */
     }
+    vkprof pf_tex = vkprof_begin();
     for (uint32_t i = 0; i < nup; i++) {
         const pvr_texture *t = ups[i];
         int gen = smooth && t->levels == 1 && (t->width > 1 || t->height > 1);
@@ -2963,6 +3246,7 @@ static int render_into(const pvr_rlist *rl, int si, unsigned scale, uint32_t *rg
         vkCmdCopyBufferToImage(cmd, g.staging.buf, im->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, t->levels, c);
         transition(cmd, im, VK_IMAGE_ASPECT_COLOR_BIT, t->levels, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0);
     }
+    vkprof_end(HOSTPROF_VK_TEX, pf_tex);
     g.uploads += nup;
     hostprof_count(HOSTCNT_TEX_UPLOAD, nup);
     if (oit) {   /* empty lists: count 0, capacity, overflow 0, row width; every head none */
@@ -3209,6 +3493,10 @@ static int render_after(const pvr_rlist *rl, int si, unsigned scale, uint32_t *r
             }
             fprintf(stderr, "[vk] per-pixel lists overflow (%u fragments): some translucency dropped\n", used);
         }
+        if (used > g.oit_cap - g.oit_cap / 4) {   /* near full: the next frame grows first (regrow_size's margin) */
+            const uint64_t want = (uint64_t)used + used / 2 + 4096;
+            g.oit_ahead = want > (1u << 26) ? (1u << 26) : (uint32_t)want;
+        }
         g.oit_frames++;
         g.oit_frags_total += used;
         if (hd[4] > g.oit_max_list) g.oit_max_list = hd[4];
@@ -3454,7 +3742,7 @@ void pvr_vk_set_scale(unsigned scale) { g.scale = scale > 8 ? 8 : scale; }   /* 
 unsigned pvr_vk_scale(void) {
     if (g.scale) return g.scale;
     if (g.last_scale) return g.last_scale;
-    return g.out_w && g.out_h ? (unsigned)dm_auto_scale((int)g.out_w, (int)g.out_h, pvr_wide_factor(), 8) : 2;
+    return g.out_w && g.out_h ? auto_scale(g.out_w, g.out_h) : 2;
 }
 unsigned pvr_vk_scale_setting(void) { return g.scale; }
 void pvr_vk_set_output(uint32_t w, uint32_t h) {
@@ -3464,7 +3752,7 @@ void pvr_vk_set_output(uint32_t w, uint32_t h) {
         g.out_h = h;
         if (!g.scale && g.ready)
             fprintf(stderr, "[vk] output %ux%u: auto internal resolution %ux\n", w, h,
-                    (unsigned)dm_auto_scale((int)w, (int)h, pvr_wide_factor(), 8));
+                    auto_scale(w, h));
     }
 }
 void pvr_vk_set_aa(int aa) {

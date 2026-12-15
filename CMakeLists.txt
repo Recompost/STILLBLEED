@@ -420,6 +420,13 @@ if(NOT SH4RT_TESTS_ONLY)
              COMMAND "${ILLBLEED_PYTHON}" -I "${CMAKE_SOURCE_DIR}/tools/quickmenu_equiv.py"
                      --exe $<TARGET_FILE:illbleed>)
     set_tests_properties(quickmenu_equiv PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 900)
+    # the quick menu driven by keys: a row's question opened with A / Enter / Space
+    # stays up, Shift+F1 over it, a slider clicked from a value off its steps, a
+    # quick save that fails (tools/quickmenu_keys_check.py; SKIPs likewise)
+    add_test(NAME quickmenu_keys
+             COMMAND "${ILLBLEED_PYTHON}" -I "${CMAKE_SOURCE_DIR}/tools/quickmenu_keys_check.py"
+                     --exe $<TARGET_FILE:illbleed>)
+    set_tests_properties(quickmenu_keys PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
     # ILLBLEED_WINDOW=0 opens no window and changes no display mode even with
     # exclusive fullscreen requested (tools/headless_check.py; SKIPs likewise)
     if(WIN32)
@@ -524,6 +531,10 @@ if(ILLBLEED_PYTHON)
            COMMAND "${ILLBLEED_PYTHON}" -I "${CMAKE_SOURCE_DIR}/tools/check_static_names.py"
                    "${CMAKE_SOURCE_DIR}/runtime/src")
   set_tests_properties(static_names_unique PROPERTIES TIMEOUT 60)
+  # the assists' three lists (Settings' page, the gameplay notice, the quick
+  # menu's table in game_illbleed.c) name the same assists in the same order
+  add_test(NAME assists_lists_agree COMMAND "${ILLBLEED_PYTHON}" -I "${CMAKE_SOURCE_DIR}/tools/assists_lists_check.py")
+  set_tests_properties(assists_lists_agree PROPERTIES TIMEOUT 60)
 endif()
 
 # the pad's Back shortcuts: Settings on a clean release, a chord closes it again, L withheld
@@ -701,6 +712,7 @@ add_executable(test_ui_sound runtime/tests/test_ui_sound.c runtime/tests/stub_fu
 target_include_directories(test_ui_sound PRIVATE runtime/src)
 target_link_libraries(test_ui_sound PRIVATE sh4rt)
 add_test(NAME test_ui_sound COMMAND test_ui_sound "${CMAKE_SOURCE_DIR}/extracted/files/AMAZON/SAMPLE.MLT")
+set_tests_properties(test_ui_sound PROPERTIES SKIP_RETURN_CODE 77)   # no extracted disc: the built-in part passed
 
 # ---- PowerVR2: TA decoder, render list, software rasteriser, framebuffer/scan-out ----
 add_executable(test_ta runtime/tests/test_ta.c runtime/tests/stub_funcs.c)
@@ -727,6 +739,13 @@ add_test(NAME test_gpu COMMAND test_gpu --check "${CMAKE_BINARY_DIR}/ta_rlists")
 set_tests_properties(test_gpu PROPERTIES FIXTURES_REQUIRED ta_rlists SKIP_RETURN_CODE 77)
 add_test(NAME test_gpu_synthetic COMMAND test_gpu --check --synthetic --out "${CMAKE_BINARY_DIR}/gpu_synthetic")
 set_tests_properties(test_gpu_synthetic PROPERTIES SKIP_RETURN_CODE 77)
+# the per-pixel lists grow when the old and the new buffer never fit at once
+# (pvr_vk.c oit_ensure's test hook): the old one is freed, the new size made
+# alone, and the synthetic translucency scenes still match their oracle
+add_test(NAME test_gpu_oit_grow_alone COMMAND test_gpu --check --synthetic --out "${CMAKE_BINARY_DIR}/gpu_oit_grow_alone")
+set_tests_properties(test_gpu_oit_grow_alone PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT "ILLBLEED_VK_TEST_OIT_GROW_FAIL=1"
+                     PASS_REGULAR_EXPRESSION "per-pixel lists of [0-9]+ fragments made after the old"
+                     FAIL_REGULAR_EXPRESSION "cannot allocate per-pixel lists;translucency dropped;[1-9][0-9]* failures")
 # the presenter's display gamma: shader = table, identity (bit-identical) at 1.00
 add_test(NAME test_gpu_present COMMAND test_gpu --present)
 set_tests_properties(test_gpu_present PROPERTIES SKIP_RETURN_CODE 77)
@@ -750,7 +769,7 @@ endif()   # NOT SH4RT_PREBUILT
 # like check host-input and window behaviour that these variables turn off,
 # and set what they need themselves (test_maple, test_aica).
 set(ILLBLEED_HEADLESS_ENV "ILLBLEED_WINDOW=0;ILLBLEED_HOST_INPUT=0;ILLBLEED_AUDIO=null")
-foreach(_t golden_boot_to_gameplay savestate_roundtrip quickmenu_equiv headless_no_window vmucards_save_b1 test_gdfs)
+foreach(_t golden_boot_to_gameplay savestate_roundtrip quickmenu_equiv quickmenu_keys headless_no_window vmucards_save_b1 test_gdfs)
   if(TEST ${_t})
     set_property(TEST ${_t} APPEND PROPERTY ENVIRONMENT ${ILLBLEED_HEADLESS_ENV})
   endif()

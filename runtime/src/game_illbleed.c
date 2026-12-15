@@ -48,3 +48,51 @@ int game_quick_toggles(const game_toggle **out) {
     *out = k_toggles;
     return (int)(sizeof k_toggles / sizeof k_toggles[0]);
 }
+
+/* The assists, in the order of Settings' Assists page (overlay.cpp
+ * page_s_access, which has the full descriptions; cheats.c acts on the
+ * options).  The Pulse limit's own limit (cheat_pulse_cap) is set in Settings
+ * only.  Infinite adrenaline and Free Horror Monitor use are left out while
+ * the game's value for them is not known (Settings greys them then). */
+static const game_assist k_assists[] = {
+    {"Invincibility", "cheat_invincible", "Your life stays at its maximum.", "On: your life stays full.",
+     &g_hostopt.cheat_invincible, 0},
+    {"No bleeding", "cheat_no_bleed", "Injuries never start the bleeding that drains your life until it is treated.",
+     "On: injuries never start bleeding.", &g_hostopt.cheat_no_bleed, 0},
+    {"One-hit kills", "cheat_one_hit_kill",
+     "Any hit that does damage defeats an enemy. Bosses made of several parts need each part hit once. Hits the game "
+     "blocks (armour, stagger) still don't count. Damage to you is unchanged.",
+     "On: one hit defeats an enemy.", &g_hostopt.cheat_one_hit_kill, 0},
+    {"Infinite adrenaline", "cheat_adrenaline", "The adrenaline gauge stays full.", "On: the adrenaline gauge stays full.",
+     &g_hostopt.cheat_adrenaline, 0},
+    {"Pulse limit", "cheat_pulse", "Your pulse never rises above the limit set below, so a racing heart cannot kill you.",
+     "On: your pulse stays below its limit.", &g_hostopt.cheat_pulse, 0},
+    {"Free Horror Monitor use", "cheat_monitor",
+     "You carry the Horror Monitor in every stage, also before the graveyard and after an attraction takes it away: R "
+     "then A opens its view. Its pick-ups still work. Turning it off keeps a monitor you found yourself.",
+     "On: you always carry the Horror Monitor.", &g_hostopt.cheat_monitor, 0},
+    {"Max money", "cheat_money",
+     "Your money stays at $99,999,999, the most the game allows: buy anything in the shops. It is kept topped up while "
+     "on; switching it off leaves what you have.",
+     "On: your money stays at $99,999,999.", &g_hostopt.cheat_money, 0},
+};
+enum { N_ASSISTS = (int)(sizeof k_assists / sizeof k_assists[0]) };
+int game_assists(const game_assist **out) {
+    static game_assist avail[N_ASSISTS];
+    int n = 0;
+    for (int i = 0; i < N_ASSISTS; i++) {
+        const int *v = k_assists[i].value;
+        if ((v == &g_hostopt.cheat_adrenaline && !g_cheats_adrenaline_known) ||
+            (v == &g_hostopt.cheat_monitor && !g_cheats_monitor_known))
+            continue;
+        avail[n++] = k_assists[i];
+    }
+    *out = avail;
+    return n;
+}
+int game_assists_on(void) {
+    const game_assist *a;
+    int n = game_assists(&a), on = 0;
+    for (int i = 0; i < n; i++) on += *a[i].value != 0;
+    return on;
+}

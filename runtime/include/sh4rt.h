@@ -108,6 +108,17 @@ double sh4rt_log_flush_take(unsigned *slow);
  * console handler waits for it (3 s); without a hook, or if it does not
  * exit in time, the log is flushed and the console's mode restored first. */
 void sh4rt_log_set_quit_hook(void (*hook)(void));
+/* the crash report's minidump from a helper process: the game's exe takes
+ * `--crash-dump <pid> <tid> <exception pointers> <file>` first thing
+ * (sh4rt_crash_dump_main) and says so with sh4rt_log_crash_helper(); without
+ * it the dump is written in-process */
+void sh4rt_log_crash_helper(void);
+int sh4rt_crash_dump_main(int argc, char **argv);
+/* 64 KiB of stack kept for the crash report after a stack overflow, on the
+ * calling thread or fiber (Windows: SetThreadStackGuarantee, per fiber; a
+ * no-op elsewhere).  sh4rt_log_init sets it for the emulation thread,
+ * fiber.c's fiber_main for each host fiber. */
+void sh4rt_log_stack_guarantee(void);
 
 /* gdrom.c: the disc image (.gdi, .cue/.bin or .chd, read in place by
  * discimg.c).  Addresses are FADs (frame addresses): FAD = LBA + 150.  The

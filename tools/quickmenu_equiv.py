@@ -15,6 +15,11 @@ Proof by determinism, headless, as savestate_roundtrip.py does it:
        with Q's quick save in its folder: F's hashes, the menu closed and the
        game's pad live again
   M9   F9 (`loadstate quick`) at --load-at with the same file: F's hashes
+  QX   as Q, with the pad's X (the click test's qmx) for the Quick save row: the
+       hashes are F's and the save is at F5's safe point (headless runs give
+       ImGui no pad: the X / Y keys themselves need the window, feed_pad)
+  MY   as MQ, with Y (qmy: the Quick load column) and then its first save
+       (qmload=0): F's hashes
 
   python -I tools/quickmenu_equiv.py [--exe build/illbleed.exe] [--keep DIR]
 
@@ -167,6 +172,19 @@ def main():
         ok_thumb = os.path.exists(thumb) and open(thumb, "rb").read(8) == b"SBQTHMB1"
         check(ok_thumb, "Q: its picture and label beside it (quicksave.ilbstate.thumb)")
 
+        # the pad's X is the Quick save row and Y opens Quick load (overlay_quickmenu.cpp
+        # pad_x_save / pad_y_load), through the click test's qmx (QX) and qmy (MY below)
+        hx, log_x, d_x = run(a.exe, work, "QX", dict(common, ILLBLEED_INPUT_SCRIPT=s_q, ILLBLEED_OVERLAY_CLICKS=(
+            f"{a.at}:quick;{a.at}:qmx;{a.at + 20}:close")), a.timeout)
+        text_x = "\n".join(log_x)
+        check("[overlay] quick menu: X: Quick save" in text_x and
+              re.search(r"\[savestate\] message: Quick saved \d\d:\d\d:\d\d", text_x) is not None,
+              "QX: X in the menu quick saves")
+        qs_x = os.path.join(d_x, "quicksave.ilbstate")
+        px = point(qs_x) if os.path.exists(qs_x) else None
+        check(px is not None and px == pf, "QX: saved at F5's safe point", f"F {pf}, QX {px}")
+        check(all(hx.get(l) == hf.get(l) for l in labels), "QX: the game ran on exactly as F")
+
         for tag, src in (("LF", os.path.join(d_f, "quicksave.ilbstate")), ("LQ", qs_q)):
             h, _, _ = run(a.exe, work, tag, dict(common, ILLBLEED_INPUT_SCRIPT=s_idle, ILLBLEED_LOADSTATE=src,
                                                   ILLBLEED_LOADSTATE_VMU="1"), a.timeout)
@@ -174,7 +192,7 @@ def main():
                   f"{tag}: started from {'F5' if tag == 'LF' else 'the menu'}'s quick save, the hashes are F's",
                   " ".join(f"{l}:{'=' if h.get(l) == hf.get(l) else 'differs'}" for l in labels))
 
-        for tag in ("MQ", "M9"):
+        for tag in ("MQ", "MY", "M9"):
             d = os.path.join(work, tag)
             os.makedirs(d, exist_ok=True)
             shutil.copyfile(qs_q, os.path.join(d, "quicksave.ilbstate"))
@@ -183,6 +201,9 @@ def main():
             if tag == "MQ":
                 env.update(ILLBLEED_INPUT_SCRIPT=s_idle, ILLBLEED_OVERLAY_CLICKS=(
                     f"{a.load_at}:quick;{a.load_at}:qm=Quick load;{a.load_at + 2}:qm=Quick load"))
+            elif tag == "MY":
+                env.update(ILLBLEED_INPUT_SCRIPT=s_idle, ILLBLEED_OVERLAY_CLICKS=(
+                    f"{a.load_at}:quick;{a.load_at}:qmy;{a.load_at + 2}:qmload=0"))
             else:
                 env.update(ILLBLEED_INPUT_SCRIPT=s_f9)
             h, log_m, _ = run(a.exe, work, tag, env, a.timeout)
@@ -194,6 +215,8 @@ def main():
                       "MQ: A twice loads; the menu closes, the game's pad live again")
                 after = text_m[text_m.rfind("[overlay] quick menu closed"):]
                 check(SOUND not in after and UIS not in after, "MQ: no menu sound once the menu has closed (the load makes none)")
+            elif tag == "MY":
+                check("[overlay] quick menu: Y: Quick load (1 quick save)" in text_m, "MY: Y opens the Quick load column")
             else:
                 check(SOUND not in text_m and UIS not in text_m, "M9: F9 makes no menu sound")
             check("[overlay] save indicator: icon (loaded)" in text_m,

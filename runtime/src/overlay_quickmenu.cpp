@@ -50,12 +50,20 @@ extern "C" {
 #include <vector>
 
 /* ---- the rows ---- */
-enum { R_RESUME, R_QSAVE, R_QLOAD, R_BRIGHT, R_VOLUME, R_CAMERA, R_SETTINGS, R_BUG, R_CONTROLS, R_TITLE, R_QUIT, R_COUNT };
+enum { R_RESUME, R_QSAVE, R_QLOAD, R_BRIGHT, R_VOLUME, R_CAMERA, R_ASSISTS, R_SETTINGS, R_BUG, R_CONTROLS, R_TITLE, R_QUIT,
+       R_COUNT };
 static const char *const k_rows[R_COUNT] = {"Resume",       "Quick save", "Quick load", "Brightness",
-                                            "Volume",       "Camera / movement", "All settings", "Bug report",
+                                            "Volume",       "Camera / movement", "Assists", "All settings", "Bug report",
                                             "Controls",     "Title screen", "Quit game"};
-static const bool k_rule_before[R_COUNT] = {false, false, false, true, false, false, true, false, false, true, false};
-enum { COL_NONE, COL_LOAD, COL_CAMERA };
+static const bool k_rule_before[R_COUNT] = {false, false, false, true, false, false, false, true, false, false, true, false};
+enum { COL_NONE, COL_LOAD, COL_CAMERA, COL_ASSISTS };
+/* the Assists row is there when the game has assists in its table (gamedesc.h) */
+static bool row_shown(int i) {
+    const game_assist *a;
+    return i != R_ASSISTS || game_assists(&a) > 0;
+}
+/* the Assists column: a row is its label and switch, then its one-line description */
+static const float k_assist_step = 96.f;
 
 /* 1080p layout units (the mock-up's) */
 static const float k_R = 991.25f, k_narrow1 = 400.f, k_narrow2 = 980.f, k_x0 = 56.f, k_lx = 540.f;
@@ -79,7 +87,8 @@ static struct {
     double saved_t;         /* when the row showed it (the save icon first, then "Saved hh:mm"); -1: next frame */
     int saved_hold;         /* the screenshot test: 1 the icon, 2 the text, held */
     bool bug_asked;         /* a bug report asked for this visit */
-    bool focused;           /* the window had the focus at the last frame */
+    bool note;              /* the Assists column shows its note (the first assist switched on here) */
+    bool focused;          /* the window had the focus at the last frame */
     bool test;              /* a headless test (the sounds are logged) */
 } g_qm;
 
@@ -175,11 +184,17 @@ static void list_refresh(bool sync) {
         return;
     }
     std::thread([paths]() {
-        do {
-            g_list_again = false;
-            list_read(paths);
-        } while (g_list_again.exchange(false));
-        g_list_busy = 0;
+        for (;;) {
+            do {
+                g_list_again = false;
+                list_read(paths);
+            } while (g_list_again.exchange(false));
+            g_list_busy = 0;
+            /* a request between the last check and the line above saw this
+             * worker busy and only set g_list_again: read again for it,
+             * unless a new worker has started meanwhile */
+            if (!g_list_again.load() || g_list_busy.exchange(1)) break;
+        }
     }).detach();
 }
 
@@ -380,6 +395,7 @@ void qm_reset(bool sync) {
     g_qm.saved_t = -1.0;
     g_qm.saved_hold = 0;
     g_qm.bug_asked = false;
+    g_qm.note = false;
     list_refresh(sync);
 }
 void qm_shut() { g_qm.open = false; }
@@ -415,6 +431,10 @@ static int ncol_rows(int col) {
     if (col == COL_LOAD) {
         auto l = list_now();
         return l ? (int)l->s.size() : 0;
+    }
+    if (col == COL_ASSISTS) {
+        const game_assist *a;
+        return game_assists(&a);
     }
     int n = 0;
     toggles(&n);
@@ -462,11 +482,32 @@ static void toggle_flip(int i) {
     qm_snd(UI_SND_SELECT);
 }
 
-static void slider_step(int row, int dir) {
+/* an assist switched at once (A, Right on, Left off, a click; no question): the same
+ * option Settings' Assists page switches.  The first assist switched on from
+ * the quick menu in a run shows the column's note (Settings keeps its own: the
+ * notice as it closes) */
+static bool g_note_done;
+/* the main row's label: "Assists", or "Assists · On" while any is on (that
+ * assists are on, not how many: the column lists which) */
+static const char *assists_label() { return game_assists_on() ? "Assists \xC2\xB7 On" : "Assists"; }
+static void assist_flip(int i) {
+    const game_assist *a;
+    int n = game_assists(&a);
+    if (i < 0 || i >= n) return;
+    *a[i].value = !*a[i].value;
+    overlay_option_changed();
+    qm_snd(UI_SND_SELECT);
+    fprintf(stderr, "[overlay] quick menu: assist \"%s\" %s (%s = %d), row \"%s\"\n", a[i].label, *a[i].value ? "on" : "off",
+            a[i].key, *a[i].value, assists_label());
+    if (*a[i].value && !g_note_done) {
+        g_note_done = true;
+        g_qm.note = true;
+    }
+}
+
+/* the slider's value set to nv (in range) and applied: one tick */
+static void slider_put(int row, int nv) {
     int *v = row == R_BRIGHT ? &g_hostopt.gamma : &g_hostopt.volume;
-    int lo = row == R_BRIGHT ? GAMMA_MIN : 0, hi = row == R_BRIGHT ? GAMMA_MAX : 100;
-    int nv = *v + dir * 5;
-    nv = nv < lo ? lo : nv > hi ? hi : nv;
     if (nv == *v) return;
     *v = nv;
     if (row == R_BRIGHT) g_present_gamma = nv;
@@ -474,13 +515,20 @@ static void slider_step(int row, int dir) {
     overlay_option_changed();
     qm_snd(UI_SND_TICK);
 }
+static void slider_step(int row, int dir) {
+    int v = row == R_BRIGHT ? g_hostopt.gamma : g_hostopt.volume;
+    int lo = row == R_BRIGHT ? GAMMA_MIN : 0, hi = row == R_BRIGHT ? GAMMA_MAX : 100;
+    int nv = v + dir * 5;
+    slider_put(row, nv < lo ? lo : nv > hi ? hi : nv);
+}
+/* a click or drag at f (0..1 along the bar): the nearest step of 5, set at
+ * once.  It stepped there by 5s and never arrived from a value off the grid
+ * (the ini's volume = 33: 38, 33, 38, ...), which hung the game. */
 static void slider_set(int row, float f) {
     int lo = row == R_BRIGHT ? GAMMA_MIN : 0, hi = row == R_BRIGHT ? GAMMA_MAX : 100;
-    int *v = row == R_BRIGHT ? &g_hostopt.gamma : &g_hostopt.volume;
     f = f < 0.f ? 0.f : f > 1.f ? 1.f : f;
     int nv = lo + (int)floorf((float)(hi - lo) * f / 5.f + 0.5f) * 5;
-    nv = nv < lo ? lo : nv > hi ? hi : nv;
-    while (nv != *v) slider_step(row, nv > *v ? 1 : -1);
+    slider_put(row, nv < lo ? lo : nv > hi ? hi : nv);
 }
 
 /* activate row r (A, Enter, a click); returns a QM_DO_* for overlay.cpp */
@@ -511,6 +559,13 @@ static int qm_activate(int r, const qm_ctx &cx, double now) {
         g_qm.csel = 0;
         g_qm.ctri_y = -1.f;
         return QM_DO_NONE;
+    case R_ASSISTS:
+        if (!row_shown(R_ASSISTS)) return QM_DO_NONE;
+        qm_snd(UI_SND_SELECT);
+        g_qm.col = g_qm.col_shown = COL_ASSISTS;
+        g_qm.csel = 0;
+        g_qm.ctri_y = -1.f;
+        return QM_DO_NONE;
     case R_SETTINGS: qm_snd(UI_SND_SELECT); return QM_DO_SETTINGS;
     case R_CONTROLS: qm_snd(UI_SND_SELECT); return QM_DO_CONTROLS;
     case R_BUG:
@@ -535,6 +590,29 @@ static void open_load_column() {
     g_qm.confirm_until = 0.0;
 }
 
+/* the pad's X and Y anywhere in the menu (keys have no such shortcut): X is
+ * the Quick save row's A, Y opens the Quick load column, each with its row
+ * focused and any other column shut */
+static void pad_x_save() {
+    fprintf(stderr, "[overlay] quick menu: X: Quick save\n");
+    g_qm.col = COL_NONE;
+    g_qm.sel = R_QSAVE;
+    g_qm.confirm_until = 0.0;
+    quick_save();
+}
+static void pad_y_load(int nsaves, double now) {
+    fprintf(stderr, "[overlay] quick menu: Y: Quick load (%d quick save%s)\n", nsaves, nsaves == 1 ? "" : "s");
+    g_qm.sel = R_QLOAD;
+    if (nsaves) {
+        qm_snd(UI_SND_SELECT);
+        open_load_column();
+    } else {
+        g_qm.col = COL_NONE;
+        qm_snd(UI_SND_DENY);
+        g_qm.deny_until = now + 2.5;
+    }
+}
+
 /* ---- headless tests (overlay.cpp's click test and screenshot test) ---- */
 static int row_by_label(const char *label) {
     for (int i = 0; i < R_COUNT; i++)
@@ -547,7 +625,7 @@ int qm_test(const char *act, const qm_ctx &cx) {
     double now = ImGui::GetTime();
     if (!strncmp(act, "qm=", 3)) {   /* that row focused and activated, as A would */
         int r = row_by_label(act + 3);
-        if (r < 0) { fprintf(stderr, "[overlay] click test: no quick menu row \"%s\"\n", act + 3); return QM_DO_NONE; }
+        if (r < 0 || !row_shown(r)) { fprintf(stderr, "[overlay] click test: no quick menu row \"%s\"\n", act + 3); return QM_DO_NONE; }
         g_qm.sel = r;
         g_qm.col = COL_NONE;
         return qm_activate(r, cx, now);
@@ -557,20 +635,68 @@ int qm_test(const char *act, const qm_ctx &cx) {
         int k = atoi(act + 7);
         return quick_load(k, now) ? QM_DO_LOADED : QM_DO_NONE;
     }
+    if (!strncmp(act, "qmassist=", 9)) {   /* the Assists column's row k switched, as A */
+        int k = atoi(act + 9);
+        if (k < 0 || k >= ncol_rows(COL_ASSISTS)) {
+            fprintf(stderr, "[overlay] click test: no Assists row %d\n", k);
+            return QM_DO_NONE;
+        }
+        if (g_qm.col != COL_ASSISTS) qm_activate(R_ASSISTS, cx, now);
+        g_qm.sel = R_ASSISTS;
+        g_qm.csel = k;
+        assist_flip(g_qm.csel);
+        return QM_DO_NONE;
+    }
     if (!strcmp(act, "qmright")) {
         if (g_qm.sel == R_QLOAD) open_load_column();
-        else if (g_qm.sel == R_CAMERA) qm_activate(R_CAMERA, cx, now);
+        else if (g_qm.sel == R_CAMERA || g_qm.sel == R_ASSISTS) qm_activate(g_qm.sel, cx, now);
+        return QM_DO_NONE;
+    }
+    if (!strcmp(act, "qmx")) {   /* the pad's X: quick save */
+        pad_x_save();
+        return QM_DO_NONE;
+    }
+    if (!strcmp(act, "qmy")) {   /* the pad's Y: the Quick load column */
+        auto l = list_now();
+        pad_y_load(l ? (int)l->s.size() : 0, now);
         return QM_DO_NONE;
     }
     if (!strcmp(act, "qmback")) return qm_back() ? QM_DO_NONE : QM_DO_CLOSE;
+    if (!strncmp(act, "qmsel=", 6)) {   /* that row focused only (keys then act on it: the click test's key=) */
+        int r = row_by_label(act + 6);
+        if (r < 0 || !row_shown(r)) { fprintf(stderr, "[overlay] click test: no quick menu row \"%s\"\n", act + 6); return QM_DO_NONE; }
+        g_qm.sel = r;
+        g_qm.col = COL_NONE;
+        return QM_DO_NONE;
+    }
+    if (!strncmp(act, "qmslide=", 8)) {   /* qmslide=<Brightness|Volume>,<0..1>: a click on the slider there */
+        const char *comma = strchr(act + 8, ',');
+        char label[32];
+        snprintf(label, sizeof label, "%.*s", comma ? (int)(comma - (act + 8)) : 0, act + 8);
+        int r = row_by_label(label);
+        if (!comma || (r != R_BRIGHT && r != R_VOLUME)) {
+            fprintf(stderr, "[overlay] click test: \"%s\" is not a slider click\n", act);
+            return QM_DO_NONE;
+        }
+        g_qm.sel = r;
+        slider_set(r, (float)atof(comma + 1));
+        fprintf(stderr, "[overlay] click test: %s slider at %d\n", label, r == R_BRIGHT ? g_hostopt.gamma : g_hostopt.volume);
+        return QM_DO_NONE;
+    }
     return QM_DO_NONE;
 }
+int qm_test_col(void) { return g_qm.col; }
 /* the screenshot test: col (COL_*), focus a main row label or "save=<k>" / "<n>" in a column */
 void qm_test_view(int col, const char *focus) {
     g_qm.col = g_qm.col_shown = col;
     g_qm.slide = col ? 1.f : 0.f;
-    g_qm.sel = col == COL_LOAD ? R_QLOAD : col == COL_CAMERA ? R_CAMERA : R_RESUME;
+    g_qm.sel = col == COL_LOAD ? R_QLOAD : col == COL_CAMERA ? R_CAMERA : col == COL_ASSISTS ? R_ASSISTS : R_RESUME;
     g_qm.csel = col == COL_LOAD ? 1 : 0;
+    g_qm.note = false;
+    if (focus && !strncmp(focus, "note", 4)) {   /* the Assists column with its note: "note" / "note=<row>" */
+        g_qm.note = true;
+        focus = focus[4] == '=' ? focus + 5 : "";
+    }
     if (focus && !strncmp(focus, "saved=", 6)) {   /* the Quick save row just after a save: "saved=icon" / "saved=text" */
         g_qm.sel = R_QSAVE;
         g_qm.saving = 2;
@@ -604,6 +730,12 @@ int qm_draw(const qm_look &lk, const qm_ctx &cx) {
     float dt = io.DeltaTime > 0.f && io.DeltaTime < 0.25f ? io.DeltaTime : 1.f / 60.f;
     float k_anim = cx.test ? 1.f : 1.f - expf(-dt / 0.04f);   /* ~120 ms to settle */
     int act = QM_DO_NONE;
+    /* the menu's quick save ended without a result (not written: its toast
+     * says why; replaced by another request): the row stops saying Saving */
+    if (g_qm.saving == 1 && !sh4rt_ss_busy()) {
+        g_qm.saving = 0;
+        fprintf(stderr, "[overlay] quick menu: the quick save ended without a result\n");
+    }
     const game_desc *gd = game_desc_get();
     auto list = list_now();
     int nsaves = list ? (int)list->s.size() : 0;
@@ -616,6 +748,8 @@ int qm_draw(const qm_look &lk, const qm_ctx &cx) {
         float y = k_row0;
         for (int i = 0; i < R_COUNT; i++) {
             rule_y[i] = -1.f;
+            row_y[i] = -1.f;
+            if (!row_shown(i)) continue;
             if (k_rule_before[i]) {
                 rule_y[i] = g.u(y + 9.f);
                 y += k_rule_step;
@@ -625,13 +759,19 @@ int qm_draw(const qm_look &lk, const qm_ctx &cx) {
         }
     }
     auto row_cy = [&](int i) { return row_y[i] + g.u(19.f); };
-    auto col_rows = [&](int col) { return col == COL_LOAD ? nsaves : ntog; };
+    const game_assist *asst = nullptr;
+    int nasst = game_assists(&asst);
+    auto col_rows = [&](int col) { return col == COL_LOAD ? nsaves : col == COL_ASSISTS ? nasst : ntog; };
     /* a column row's band (top, bottom) */
     auto crow = [&](int col, int i, float *rt, float *rb) {
         if (col == COL_LOAD) {
             float yy = g.u(k_thumb_y0 + (float)i * (k_th + k_thumb_gap));
             *rt = yy - g.u(10.f);
             *rb = yy + g.u(k_th + 10.f);
+        } else if (col == COL_ASSISTS) {
+            float ry = g.u(k_thumb_y0 + (float)i * k_assist_step);
+            *rt = ry - g.u(6.f);
+            *rb = ry + g.u(82.f);
         } else {
             float ry = g.u(k_thumb_y0 + (float)i * k_row_step);
             *rt = ry - g.u(6.f);
@@ -649,19 +789,46 @@ int qm_draw(const qm_look &lk, const qm_ctx &cx) {
         bool right = P(ImGuiKey_RightArrow, true) || P(ImGuiKey_GamepadDpadRight, true) || P(ImGuiKey_GamepadLStickRight, true);
         bool ok = P(ImGuiKey_Enter, false) || P(ImGuiKey_KeypadEnter, false) || P(ImGuiKey_Space, false) ||
                   P(ImGuiKey_GamepadFaceDown, false);
+        if (P(ImGuiKey_GamepadFaceLeft, false)) {   /* X: quick save */
+            pad_x_save();
+            up = down = left = right = ok = false;
+        } else if (P(ImGuiKey_GamepadFaceUp, false)) {   /* Y: the Quick load column */
+            pad_y_load(nsaves, now);
+            up = down = left = right = ok = false;
+        }
+        in_col = g_qm.col != COL_NONE;
         if (in_col) {
             int n = col_rows(g_qm.col);
             if (up && g_qm.csel > 0) { g_qm.csel--; qm_snd(UI_SND_MOVE); }
             if (down && g_qm.csel < n - 1) { g_qm.csel++; qm_snd(UI_SND_MOVE); }
-            if (left) { g_qm.col = COL_NONE; qm_snd(UI_SND_BACK); }
+            if (g_qm.col == COL_ASSISTS) {
+                /* as Settings' switch: A flips, Right switches on, Left switches
+                 * off; Left on an assist that is off goes back as in the other
+                 * columns.  Left / Right without key repeat, so a held key or
+                 * stick switches once */
+                bool left1 = P(ImGuiKey_LeftArrow, false) || P(ImGuiKey_GamepadDpadLeft, false) ||
+                             P(ImGuiKey_GamepadLStickLeft, false);
+                bool right1 = P(ImGuiKey_RightArrow, false) || P(ImGuiKey_GamepadDpadRight, false) ||
+                              P(ImGuiKey_GamepadLStickRight, false);
+                if (!left && !right) left1 = right1 = false;   /* X / Y took this frame */
+                bool on = g_qm.csel < n && asst && *asst[g_qm.csel].value;
+                if (g_qm.csel < n && (ok || (right1 && !on) || (left1 && on))) assist_flip(g_qm.csel);
+                else if (left1 && !ok) { g_qm.col = COL_NONE; qm_snd(UI_SND_BACK); }
+            } else if (left) { g_qm.col = COL_NONE; qm_snd(UI_SND_BACK); }
             else if (ok) {
                 if (g_qm.col == COL_LOAD) { if (quick_load(g_qm.csel, now)) act = QM_DO_LOADED; }
                 else toggle_flip(g_qm.csel);
             }
         } else {
             int old = g_qm.sel;
-            if (up && g_qm.sel > 0) g_qm.sel--;
-            if (down && g_qm.sel < R_COUNT - 1) g_qm.sel++;
+            if (up && g_qm.sel > 0) {
+                g_qm.sel--;
+                if (!row_shown(g_qm.sel)) g_qm.sel--;
+            }
+            if (down && g_qm.sel < R_COUNT - 1) {
+                g_qm.sel++;
+                if (!row_shown(g_qm.sel)) g_qm.sel++;
+            }
             if (g_qm.sel != old) {
                 qm_snd(UI_SND_MOVE);
                 g_qm.confirm_until = 0.0;
@@ -671,7 +838,7 @@ int qm_draw(const qm_look &lk, const qm_ctx &cx) {
             else if (right && s == R_QLOAD) {
                 if (nsaves) { qm_snd(UI_SND_SELECT); open_load_column(); }
                 else { qm_snd(UI_SND_DENY); g_qm.deny_until = now + 2.5; }
-            } else if (right && (s == R_CAMERA || s == R_SETTINGS)) act = qm_activate(s, cx, now);
+            } else if (right && (s == R_CAMERA || s == R_ASSISTS || s == R_SETTINGS)) act = qm_activate(s, cx, now);
             else if (ok) act = qm_activate(s, cx, now);
         }
     }
@@ -737,6 +904,7 @@ int qm_draw(const qm_look &lk, const qm_ctx &cx) {
      * Segoe UI's being 1.331 em (hhea ascender + descender), so these are 35.9 and 26.6 */
     float fi = g.u(27.f * k_segoe_em), fsm = g.u(20.f * k_segoe_em);
     for (int i = 0; i < R_COUNT; i++) {
+        if (!row_shown(i)) continue;
         float ry = row_y[i], cy = row_cy(i), xr = e1(cy) - g.u(44.f);
         bool sel = i == g_qm.sel;
         /* the mouse: hover focuses (when it moves), a click activates; the sliders drag */
@@ -773,8 +941,19 @@ int qm_draw(const qm_look &lk, const qm_ctx &cx) {
             dl->AddRectFilled(ImVec2(0.f, ry - g.u(6.f)), ImVec2(g.u(5.f), ry + g.u(44.f)), lk.accent);
         }
         bool dim = i == R_TITLE && !cx.title_ok;
+        const char *label = i == R_ASSISTS ? assists_label() : k_rows[i];
         dl->AddText(lk.item, fi, ImVec2(g.u(k_x0), qm_ytop(lk.item, fi, ry + g.u(20.5f))),
-                    dim ? lk.dim : sel ? lk.text : lk.text2, k_rows[i]);
+                    dim ? lk.dim : sel ? lk.text : lk.text2, label);
+        /* the pad's shortcut beside Quick save (X) and Quick load (Y), as a
+         * button cap in Settings' style; only while the pad is in use */
+        if (cx.pad_hints && (i == R_QSAVE || i == R_QLOAD)) {
+            const char *b = i == R_QSAVE ? "X" : "Y";
+            float h = g.u(28.f), fb = g.u(19.f), x = g.u(k_x0) + qm_textw(lk.item, fi, label) + g.u(16.f);
+            float tw = qm_textw(lk.head, fb, b), w = fmaxf(h, tw + g.u(16.f)), y = cy + g.u(1.f) - h * 0.5f;
+            dl->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + h), lk.cap, h * 0.5f);
+            dl->AddText(lk.head, fb, ImVec2(floorf(x + (w - tw) * 0.5f), qm_ytop(lk.head, fb, y + h * 0.5f + g.u(2.5f))),
+                        sel ? lk.text : lk.text2, b);
+        }
         /* the right side: a value, a slider, a chevron */
         const char *val = nullptr;
         char vb[64];
@@ -817,8 +996,9 @@ int qm_draw(const qm_look &lk, const qm_ctx &cx) {
             dl->AddRectFilled(ImVec2(sx0, ty - h), ImVec2(sx1, ty + h), lk.cap, h);
             if (k > sx0) dl->AddRectFilled(ImVec2(sx0, ty - h), ImVec2(k, ty + h), lk.accent, h);
             dl->AddCircleFilled(ImVec2(k, ty), g.u(8.f), lk.accent, 32);
-        } else if (i == R_QLOAD || i == R_CAMERA || i == R_SETTINGS) {
-            ImU32 c = ((i == R_QLOAD && colv == COL_LOAD) || (i == R_CAMERA && colv == COL_CAMERA)) && in_col ? lk.text : lk.muted;
+        } else if (i == R_QLOAD || i == R_CAMERA || i == R_ASSISTS || i == R_SETTINGS) {
+            ImU32 c = ((i == R_QLOAD && colv == COL_LOAD) || (i == R_CAMERA && colv == COL_CAMERA) ||
+                       (i == R_ASSISTS && colv == COL_ASSISTS)) && in_col ? lk.text : lk.muted;
             float vx = xr;
             if (val) vx = xr - g.u(22.f);
             dl->AddTriangleFilled(ImVec2(xr - g.u(10.f), cy - g.u(8.f)), ImVec2(xr, cy + g.u(2.f)),
@@ -860,6 +1040,7 @@ int qm_draw(const qm_look &lk, const qm_ctx &cx) {
             if (hit) {
                 g_qm.csel = i;
                 if (colv == COL_LOAD) { if (quick_load(i, now)) act = QM_DO_LOADED; }
+                else if (colv == COL_ASSISTS) assist_flip(i);
                 else toggle_flip(i);
             }
         }
@@ -886,12 +1067,12 @@ int qm_draw(const qm_look &lk, const qm_ctx &cx) {
         float al = sl * sl;
         int n = col_rows(colv);
         float lx = g.u(k_lx);
-        const char *head = colv == COL_LOAD ? "QUICK LOAD" : "CAMERA / MOVEMENT";
+        const char *head = colv == COL_LOAD ? "QUICK LOAD" : colv == COL_ASSISTS ? "ASSISTS" : "CAMERA / MOVEMENT";
         float hf = g.u(22.f);
         qm_tracked(d2, lk.head, hf, ImVec2(lx, qm_ytop(lk.head, hf, g.u(170.f))), with_alpha(lk.muted, al), head, g.u(2.f), 0.f);
         char hint[96];
-        snprintf(hint, sizeof hint, "%s %s   \xC2\xB7   %s back", cx.pad_hints ? "A" : "Enter", colv == COL_LOAD ? "load" : "change",
-                 cx.pad_hints ? "B" : "Esc");
+        snprintf(hint, sizeof hint, "%s %s   \xC2\xB7   %s back", cx.pad_hints ? "A" : "Enter",
+                 colv == COL_LOAD ? "load" : colv == COL_ASSISTS ? "switch" : "change", cx.pad_hints ? "B" : "Esc");
         d2->AddText(lk.small, fsm, ImVec2(lx, qm_ytop(lk.small, fsm, g.u(207.f))), with_alpha(lk.muted, al), hint);
         uint8_t lut[256];
         hostopt_gamma_lut(g_present_gamma, lut);   /* the pictures as the game is shown */
@@ -940,6 +1121,26 @@ int qm_draw(const qm_look &lk, const qm_ctx &cx) {
                 qm_fit(lk.item, fi, a, avail, fit, sizeof fit);
                 d2->AddText(lk.item, fi, ImVec2(tx, qm_ytop(lk.item, fi, yy + g.u(28.5f))), with_alpha(sel ? lk.text : lk.text2, al), fit);
                 d2->AddText(lk.small, fsm, ImVec2(tx, qm_ytop(lk.small, fsm, yy + g.u(65.f))), with_alpha(lk.muted, al), b);
+            } else if (colv == COL_ASSISTS) {
+                /* the label and its switch (Settings' look: on, the accent with the knob at
+                 * the right), then the one-line description */
+                float ry = rt + g.u(6.f), cyr = ry + g.u(19.f), xr = e2(cyr) - g.u(60.f);   /* clear of the triangle */
+                bool on = (*asst[i].value != 0) != (asst[i].shown_inverted != 0);
+                float sw = g.u(52.f), sh = g.u(28.f), sx = xr - sw, sy = cyr + g.u(1.f) - sh * 0.5f, kr = sh * 0.5f - g.u(4.f);
+                if (on) {
+                    d2->AddRectFilled(ImVec2(sx, sy), ImVec2(sx + sw, sy + sh), with_alpha(lk.accent, al), sh * 0.5f);
+                    d2->AddCircleFilled(ImVec2(sx + sw - sh * 0.5f, sy + sh * 0.5f), kr, with_alpha(lk.panel, al), 32);
+                } else {
+                    d2->AddRectFilled(ImVec2(sx, sy), ImVec2(sx + sw, sy + sh), with_alpha(lk.cap, al), sh * 0.5f);
+                    d2->AddRect(ImVec2(sx, sy), ImVec2(sx + sw, sy + sh), with_alpha(lk.border, al), sh * 0.5f, 0,
+                                fmaxf(1.f, g.u(1.5f)));
+                    d2->AddCircleFilled(ImVec2(sx + sh * 0.5f, sy + sh * 0.5f), kr, with_alpha(lk.muted, al), 32);
+                }
+                char fit[160];
+                qm_fit(lk.item, fi, asst[i].label, sx - g.u(24.f) - lx, fit, sizeof fit);
+                d2->AddText(lk.item, fi, ImVec2(lx, qm_ytop(lk.item, fi, ry + g.u(20.5f))), with_alpha(sel ? lk.text : lk.text2, al), fit);
+                qm_fit(lk.small, fsm, asst[i].line, xr - lx, fit, sizeof fit);
+                d2->AddText(lk.small, fsm, ImVec2(lx, qm_ytop(lk.small, fsm, ry + g.u(57.f))), with_alpha(lk.muted, al), fit);
             } else {
                 float ry = rt + g.u(6.f), cyr = ry + g.u(19.f), xr = e2(cyr) - g.u(44.f);
                 bool on = (*tog[i].value != 0) != (tog[i].shown_inverted != 0);
@@ -951,6 +1152,27 @@ int qm_draw(const qm_look &lk, const qm_ctx &cx) {
                 d2->AddText(lk.small, fsm, ImVec2(xr - vw, qm_ytop(lk.small, fsm, ry + g.u(20.f))),
                             with_alpha(on ? lk.accent : lk.muted, al), v);
             }
+        }
+        if (colv == COL_ASSISTS && g_qm.note && n > 0) {
+            /* the note, once: the first assist switched on from this menu in a run */
+            float rt, rb;
+            crow(colv, n - 1, &rt, &rb);
+            float ny = rb + g.u(26.f), tx = lx + g.u(16.f), lh = g.u(30.f);
+            const char *note = "Assists change how the game plays. Bug reports list them.";
+            /* wrapped at the column's edge: two lines at most */
+            const char *p = note, *end = note + strlen(note);
+            int lines = 0;
+            while (p < end && lines < 2) {
+                float w = e2(ny + lh * (float)lines + g.u(14.f)) - g.u(60.f) - tx;
+                const char *e = lk.small->CalcWordWrapPositionA(fsm / lk.small->FontSize, p, end, w);
+                if (e == p) e = end;
+                d2->AddText(lk.small, fsm, ImVec2(tx, qm_ytop(lk.small, fsm, ny + lh * (float)lines + g.u(14.f))),
+                            with_alpha(lk.text2, al), p, e);
+                p = e;
+                while (p < end && *p == ' ') p++;
+                lines++;
+            }
+            d2->AddRectFilled(ImVec2(lx, ny - g.u(2.f)), ImVec2(lx + g.u(4.f), ny + lh * (float)lines), with_alpha(lk.accent, al));
         }
         if (n > 0 && in_col) {
             float rt, rb;

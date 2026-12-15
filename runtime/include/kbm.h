@@ -285,6 +285,10 @@ void kbm_suppress_key(int vk);
 void kbm_menu_closed(void);
 /* pvr_display.c wndproc (after the overlay): 1 when consumed */
 int kbm_wndproc(void *hwnd, unsigned msg, uintptr_t wp, intptr_t lp);
+/* Esc pressed (not a repeat): in a window the mouse capture ends (a click
+ * captures again).  kbm_wndproc calls it; the overlay too when it takes the
+ * Esc itself (the quick menu), so the release still happens */
+void kbm_esc_pressed(void);
 /* status for the Settings screen */
 typedef struct { int captured, engaged, used; float last_dx, last_dy; } kbm_status;
 void kbm_get_status(kbm_status *s);

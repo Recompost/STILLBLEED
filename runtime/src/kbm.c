@@ -231,6 +231,14 @@ static void register_raw(HWND h) {
     if (g_raw_registered < 0) fprintf(stderr, "[kbm] raw mouse input not available (%lu)\n", (unsigned long)GetLastError());
 }
 
+void kbm_esc_pressed(void) {
+    int w, h;
+    if (K.engaged && display_current(&w, &h, NULL) == DM_WINDOWED) {
+        K.engaged = 0;
+        release("Esc");
+    }
+}
+
 int kbm_wndproc(void *hwnd, unsigned msg, uintptr_t wp, intptr_t lp) {
     (void)hwnd;
     switch (msg) {
@@ -316,13 +324,7 @@ int kbm_wndproc(void *hwnd, unsigned msg, uintptr_t wp, intptr_t lp) {
             int win = (GetKeyState(VK_LWIN) & 0x8000) || (GetKeyState(VK_RWIN) & 0x8000);
             if (kbm_key_is_game_input(g_hostopt.kb, vk, win)) K.auto_input |= KBM_IN_KEY;
         }
-        if (wp == VK_ESCAPE && K.engaged && !(lp & (1 << 30))) {
-            int w, h;
-            if (display_current(&w, &h, NULL) == DM_WINDOWED) {
-                K.engaged = 0;
-                release("Esc");
-            }
-        }
+        if (wp == VK_ESCAPE && !(lp & (1 << 30))) kbm_esc_pressed();
         return 0;   /* Esc is also a key the game may use (Start) */
     case WM_KILLFOCUS:
         if (K.engaged || K.active) {
@@ -489,6 +491,7 @@ void kbm_poll(kbm_pad *out) {
 #else /* !_WIN32 */
 
 int kbm_wndproc(void *hwnd, unsigned msg, uintptr_t wp, intptr_t lp) { (void)hwnd; (void)msg; (void)wp; (void)lp; return 0; }
+void kbm_esc_pressed(void) {}
 void kbm_vblank(void *sh4ctx, void *hwnd) {
     sh4_ctx *c = (sh4_ctx *)sh4ctx;
     if (c && c->ram) K.ram = c->ram;

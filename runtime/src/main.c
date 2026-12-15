@@ -97,6 +97,8 @@ static void release_own_console(void) {
 #endif
 
 int main(int argc, char **argv) {
+    /* the crash report's minidump helper (logfile.c), before anything else */
+    if (argc >= 2 && !strcmp(argv[1], "--crash-dump")) return sh4rt_crash_dump_main(argc, argv);
 #ifdef _WIN32
     release_own_console();
     /* a fatal error (abort, assert, crash) prints and exits: never a modal
@@ -132,6 +134,7 @@ int main(int argc, char **argv) {
     if (argc >= 3 && !strcmp(argv[1], "--shadow-replay")) return sh4_shadow_replay(argv[2]);   /* shadow.c */
     if (argc >= 2 && !strcmp(argv[1], "--list-display-modes")) return display_print_modes();   /* display_modes.c */
     sh4rt_log_init();       /* logfile.c: the error output also goes to saves\log.txt ($ILLBLEED_LOG) */
+    sh4rt_log_crash_helper();   /* a crash's minidump: this exe with --crash-dump */
 #ifdef _WIN32
     if (g_console_released) fprintf(stderr, "[main] started without a terminal: the console window was closed (the log is this file)\n");
 #endif

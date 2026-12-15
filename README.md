@@ -15,7 +15,7 @@ recommended.
 > other trademarks belong to their owners. It is provided **as is, without warranty of any kind: use it at your own risk**.
 > See [DISCLAIMER.md](DISCLAIMER.md).
 
-Current version: **v1.1.0** (see [CHANGELOG.md](CHANGELOG.md)).
+Current version: **v1.1.1** (see [CHANGELOG.md](CHANGELOG.md)).
 
 **Machine-crafted, human-tuned.** STILLBLEED was built with AI doing the
 translation and the engineering, and a person testing it on a real Dreamcast
@@ -247,7 +247,11 @@ Press **Back** (View) on the controller, or **Esc** on the keyboard, during
 play to open the **quick menu** over the paused game: Resume, Quick save,
 Quick load (your quick saves with a picture, the time and the area; A on the
 row, then A again, loads the latest), Brightness and Volume, Camera / movement
-switches, All settings, Bug report, Controls, Title screen and Quit game. B or
+switches, Assists (the same switches as Settings > Assists: A switches one at once,
+Right switches it on, Left off, or goes back when it is off; the row reads "Assists · On" while any is on), All
+settings, Bug report, Controls, Title screen and Quit game. On the
+controller, **X** quick saves and **Y** opens Quick load from anywhere in the menu
+(small X and Y buttons beside those rows say so while you use the controller). B or
 Esc closes it (an open column first), Back closes it from anywhere, and a
 click on the game beside it closes it too; mouse and touch work as well.
 Back opens it as soon as you press it (only while the game window is in
@@ -374,6 +378,7 @@ closes. The full list of options is in
 | Right stick | camera (when the right-stick camera is on) |
 | Right stick clicked in (R3) | re-centre the camera, as L does |
 | Back (View), pressed on its own | open / close the quick menu (over the start screen: Settings) |
+| X / Y, in the quick menu | quick save / open Quick load |
 | Back + RB / Back + LB | quick save / quick load, with that option on (Settings > Controls; off by default) |
 | Hold A+B+X+Y, then press Start | soft reset: back to the title screen (the Dreamcast's own reset). During the opening movies, the title logo and PRESS START BUTTON it closes STILLBLEED instead, as the Dreamcast went back to its own menu there; Settings > Title screen does the reset for you and only where it goes to the title |
 

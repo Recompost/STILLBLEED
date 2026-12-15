@@ -62,7 +62,10 @@ void pvr_write_framebuffer(const uint32_t *regs, uint8_t *vram, const uint32_t *
     uint32_t kbit = ((ctrl >> 8) & 0x80) << 8;
     int texture = (sof & 0x01000000u) != 0;
     if (texture && mode > 3) return;   /* only 16-bit texture targets exist */
-    if (xmin <= xmax && ymin <= ymax) {   /* VRAM write generations (sh4rt.h): the rows written */
+    /* nothing inside the clip (min past max, also once max is clamped to the
+     * picture): the fast path's row of no bytes wrote 4 GiB past rowb */
+    if (xmin > xmax || ymin > ymax) return;
+    {   /* VRAM write generations (sh4rt.h): the rows written */
         uint32_t first = base + ymin * pitch + xmin * bpp, len = (ymax - ymin) * pitch + (xmax + 1 - xmin) * bpp;
         if (texture) sh4rt_vram_touch(first & ~1u, len + 1);
         else sh4rt_vram_touch32(first & ~3u, len + 4);

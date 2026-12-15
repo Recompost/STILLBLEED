@@ -525,7 +525,7 @@ def python_zip(a, work):
 
 DEFAULT_INI = """\
 # STILLBLEED settings.  This file is written by the game's Settings screen
-# (F1, or Back on the controller); keys are listed in docs/DEVELOPING.md.
+# (F1, or the quick menu on Back / Esc); keys are listed in docs/DEVELOPING.md.
 # With no settings in it the game asks on its first start whether to play
 # Original (as on the Dreamcast) or Enhanced (widescreen, modern controls).
 """

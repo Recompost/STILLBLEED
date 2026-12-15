@@ -434,6 +434,18 @@ static void test_load_after_failed_save(void) {
     sh4rt_ss_test_writer(0, 1);
     CHECK(sh4rt_ss_test_load_check() == 0);
     sh4rt_ss_test_writer(0, 0);
+    /* a save never replaces a load still waiting for its safe point (Back +
+     * LB, then RB; F9 then F5): the save would move the state about to be
+     * loaded to backup 1 */
+    sh4rt_ss_request(1, NULL, 0);
+    sh4rt_ss_request(0, NULL, 0);
+    CHECK(sh4rt_ss_test_req() == 1);
+    sh4rt_ss_test_load_check();
+    /* a load after a save still queues behind it, as before (req_slot) */
+    sh4rt_ss_request(0, NULL, 0);
+    sh4rt_ss_request(1, NULL, 0);
+    CHECK(sh4rt_ss_test_req() == 2 && sh4rt_ss_pending());
+    sh4rt_ss_test_load_check();
 }
 
 int main(void) {

@@ -225,24 +225,145 @@ static void crash_where(char *b, size_t n, DWORD64 a) {
         snprintf(b, n, "0x%llx", (unsigned long long)a);
 }
 
+/* The minidump.  Written in-process, MiniDumpWriteDump suspends every other
+ * thread, the one waiting for it included, and can wait for ever on a lock a
+ * suspended thread holds (the heap's): no time limit could end that.  So the
+ * game's exe writes it from a helper process of its own (--crash-dump, main.c:
+ * sh4rt_crash_dump_main), which reads this process from outside and holds
+ * none of its locks; a thread of this process starts it and waits for it, and
+ * the faulting thread waits for that thread at most 10 s, then ends the
+ * helper.  Programs that cannot be started that way (the tests) write it
+ * in-process as before. */
+typedef BOOL(WINAPI *mdw_fn)(HANDLE, DWORD, HANDLE, MINIDUMP_TYPE, PMINIDUMP_EXCEPTION_INFORMATION,
+                             PMINIDUMP_USER_STREAM_INFORMATION, PMINIDUMP_CALLBACK_INFORMATION);
+#define DUMP_TYPE ((MINIDUMP_TYPE)(MiniDumpWithThreadInfo | MiniDumpWithIndirectlyReferencedMemory))
+static struct {
+    EXCEPTION_POINTERS *e;
+    DWORD tid;   /* the faulting thread */
+    char path[1100];
+    volatile BOOL ok;
+    volatile HANDLE helper;   /* the helper process while it runs */
+} g_dump;
+static char g_self[MAX_PATH];   /* this exe, when it takes --crash-dump (sh4rt_log_crash_helper) */
+void sh4rt_log_crash_helper(void) {
+    DWORD n = GetModuleFileNameA(NULL, g_self, (DWORD)sizeof g_self);
+    if (!n || n >= sizeof g_self) g_self[0] = 0;
+}
+int sh4rt_crash_dump_main(int argc, char **argv) {
+    /* <exe> --crash-dump <pid> <tid> <exception pointers, hex> <file> */
+    if (argc < 6) return 2;
+    DWORD pid = strtoul(argv[2], NULL, 10), tid = strtoul(argv[3], NULL, 10);
+    unsigned long long ep = _strtoui64(argv[4], NULL, 16);
+    HANDLE p = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ | PROCESS_DUP_HANDLE, FALSE, pid);
+    HMODULE dh = LoadLibraryA("dbghelp.dll");
+    mdw_fn mdw = dh ? (mdw_fn)(void *)GetProcAddress(dh, "MiniDumpWriteDump") : NULL;
+    if (!p || !mdw) return 3;
+    HANDLE f = CreateFileA(argv[5], GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE) return 4;
+    MINIDUMP_EXCEPTION_INFORMATION mei;   /* 4-byte packed (dbghelp.h) */
+    mei.ThreadId = tid;
+    mei.ExceptionPointers = (PEXCEPTION_POINTERS)(uintptr_t)ep;
+    mei.ClientPointers = TRUE;   /* the address is in the crashed process */
+    BOOL ok = mdw(p, pid, f, DUMP_TYPE, &mei, NULL, NULL);
+    CloseHandle(f);
+    CloseHandle(p);
+    return ok ? 0 : 5;
+}
+static DWORD WINAPI dump_thread(LPVOID arg) {
+    (void)arg;
+    if (g_self[0]) {   /* the helper process */
+        static char cmd[MAX_PATH + 1300];
+        snprintf(cmd, sizeof cmd, "\"%s\" --crash-dump %lu %lu %llx \"%s\"", g_self, (unsigned long)GetCurrentProcessId(),
+                 (unsigned long)g_dump.tid, (unsigned long long)(uintptr_t)g_dump.e, g_dump.path);
+        STARTUPINFOA si;
+        PROCESS_INFORMATION pi;
+        memset(&si, 0, sizeof si);
+        si.cb = sizeof si;
+        if (!CreateProcessA(g_self, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) return 0;
+        CloseHandle(pi.hThread);
+        g_dump.helper = pi.hProcess;
+        WaitForSingleObject(pi.hProcess, INFINITE);
+        DWORD code = 1;
+        g_dump.ok = GetExitCodeProcess(pi.hProcess, &code) && code == 0;
+        return 0;   /* the handle is closed by crash_report */
+    }
+    HMODULE dh = LoadLibraryA("dbghelp.dll");
+    mdw_fn mdw = dh ? (mdw_fn)(void *)GetProcAddress(dh, "MiniDumpWriteDump") : NULL;
+    HANDLE f = mdw ? CreateFileA(g_dump.path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL)
+                   : INVALID_HANDLE_VALUE;
+    if (f == INVALID_HANDLE_VALUE) return 0;
+    MINIDUMP_EXCEPTION_INFORMATION mei;   /* 4-byte packed (dbghelp.h) */
+    mei.ThreadId = g_dump.tid;
+    mei.ExceptionPointers = g_dump.e;
+    mei.ClientPointers = FALSE;
+    g_dump.ok = mdw(GetCurrentProcess(), GetCurrentProcessId(), f, DUMP_TYPE, &mei, NULL, NULL);
+    CloseHandle(f);
+    return 0;
+}
+
+/* 64 KiB of stack kept for the crash report after a stack overflow, on the
+ * calling thread or fiber (SetThreadStackGuarantee applies to the fiber when
+ * called from one, and the game code runs on host fibers, fiber.c) */
+void sh4rt_log_stack_guarantee(void) {
+    ULONG guarantee = 64u << 10;
+    SetThreadStackGuarantee(&guarantee);
+}
+
+/* A stack overflow's first line: the faulting thread or fiber has only the
+ * stack guarantee left (sh4rt_log_stack_guarantee: 64 KiB on the emulation
+ * thread and the game's host fibers; about a page elsewhere), so no
+ * formatting library, no module lookup, no locals of any size: a fixed text
+ * and the raw address, written straight to the log file (it can come a few
+ * lines before the buffered ones the flush adds) */
+static void crash_overflow_line(const void *addr) {
+    static char b[96];
+    static const char head[] = "[crash] exception 0xC00000FD (stack overflow) at 0x";
+    int n = 0;
+    for (const char *s = head; *s; s++) b[n++] = *s;
+    unsigned long long a = (unsigned long long)(uintptr_t)addr;
+    for (int sh = 60; sh >= 0; sh -= 4) b[n++] = "0123456789ABCDEF"[(a >> sh) & 15];
+    b[n++] = '\n';
+    HANDLE h = g_file != INVALID_HANDLE_VALUE ? g_file : GetStdHandle(STD_ERROR_HANDLE);
+    DWORD w;
+    if (h && h != INVALID_HANDLE_VALUE) WriteFile(h, b, (DWORD)n, &w, NULL);
+}
+
 /* An unhandled exception: its code, where, the address an access violation
  * touched and the call stack unwound from the faulting context (seen in play-testing:
- * a rare crash after a state load left nothing but the exit code) */
+ * a rare crash after a state load left nothing but the exit code).
+ * The faulting thread may have almost no stack left (an overflow) or a
+ * corrupt one, and other threads may hold locks: the first line goes out
+ * first, then the buffered log is flushed, and only then the risky parts.
+ * The buffers are static (one crash is reported); a stack overflow gets a
+ * fixed first line before anything else (crash_overflow_line) and no stack
+ * walk; the minidump is written by a helper process (dump_thread), waited for
+ * at most 10 s. */
 static void crash_report(EXCEPTION_POINTERS *e) {
-    static volatile LONG once;
-    if (!e || !e->ExceptionRecord || InterlockedExchange(&once, 1)) return;
     const EXCEPTION_RECORD *r = e->ExceptionRecord;
-    char where[300], line[2400];
+    static char where[300], line[2400];
+    if (r->ExceptionCode == EXCEPTION_STACK_OVERFLOW) {
+        /* the fixed line is out (log_crash_filter): now the rest of the log,
+         * then, with what stack is left, where it was */
+        sh4rt_log_flush();
+        crash_where(where, sizeof where, (DWORD64)(uintptr_t)r->ExceptionAddress);
+        fprintf(stderr, "[crash] stack overflow at %s: no stack walk, no minidump\n", where);
+        fflush(stderr);
+        return;
+    }
     crash_where(where, sizeof where, (DWORD64)(uintptr_t)r->ExceptionAddress);
     int n = snprintf(line, sizeof line, "[crash] exception 0x%08lX at %s", (unsigned long)r->ExceptionCode, where);
     if (r->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && r->NumberParameters >= 2 && n > 0 && n < (int)sizeof line)
         n += snprintf(line + n, sizeof line - n, " (%s 0x%llx)",
                       r->ExceptionInformation[0] == 0 ? "reading" : r->ExceptionInformation[0] == 8 ? "executing" : "writing",
                       (unsigned long long)r->ExceptionInformation[1]);
+    fprintf(stderr, "%s\n", line);
+    sh4rt_log_flush();   /* the log up to here is in the file; stderr writes to it directly from now on */
+    fflush(stderr);
 #if defined(_M_X64) || defined(__x86_64__)
-    if (e->ContextRecord && n > 0 && n < (int)sizeof line) {
-        CONTEXT ctx = *e->ContextRecord;
-        n += snprintf(line + n, sizeof line - n, "; stack");
+    if (e->ContextRecord) {
+        static CONTEXT ctx;
+        ctx = *e->ContextRecord;
+        n = snprintf(line, sizeof line, "[crash] stack");
         for (int i = 0; i < 24 && ctx.Rip && n > 0 && n < (int)sizeof line - 80; i++) {
             crash_where(where, sizeof where, ctx.Rip);
             n += snprintf(line + n, sizeof line - n, " %s", where);
@@ -258,36 +379,50 @@ static void crash_report(EXCEPTION_POINTERS *e) {
             DWORD64 est = 0;
             RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, ctx.Rip, f, &ctx, &hd, &est, NULL);
         }
+        fprintf(stderr, "%s\n", line);
+        fflush(stderr);
     }
 #endif
-    fprintf(stderr, "%s\n", line);
     /* and a minidump beside the log (<log>.crash.dmp; ILLBLEED_CRASH_DUMP=0:
      * none): the threads' stacks and registers, for a debugger with the .pdb */
     const char *off = getenv("ILLBLEED_CRASH_DUMP");
     const char *lp = sh4rt_log_path();
     if ((off && off[0] == '0') || !lp) return;
-    char dmp[1100];
-    snprintf(dmp, sizeof dmp, "%s.crash.dmp", lp);
-    HMODULE dh = LoadLibraryA("dbghelp.dll");
-    typedef BOOL(WINAPI * mdw_fn)(HANDLE, DWORD, HANDLE, MINIDUMP_TYPE, PMINIDUMP_EXCEPTION_INFORMATION,
-                                  PMINIDUMP_USER_STREAM_INFORMATION, PMINIDUMP_CALLBACK_INFORMATION);
-    mdw_fn mdw = dh ? (mdw_fn)(void *)GetProcAddress(dh, "MiniDumpWriteDump") : NULL;
-    HANDLE f = mdw ? CreateFileA(dmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL)
-                   : INVALID_HANDLE_VALUE;
-    if (f == INVALID_HANDLE_VALUE) return;
-    MINIDUMP_EXCEPTION_INFORMATION mei;   /* 4-byte packed (dbghelp.h) */
-    mei.ThreadId = GetCurrentThreadId();
-    mei.ExceptionPointers = e;
-    mei.ClientPointers = FALSE;
-    BOOL ok = mdw(GetCurrentProcess(), GetCurrentProcessId(), f,
-                  (MINIDUMP_TYPE)(MiniDumpWithThreadInfo | MiniDumpWithIndirectlyReferencedMemory), &mei, NULL, NULL);
-    CloseHandle(f);
-    fprintf(stderr, "[crash] %s %s\n", ok ? "minidump written to" : "could not write the minidump", dmp);
+    snprintf(g_dump.path, sizeof g_dump.path, "%s.crash.dmp", lp);
+    g_dump.e = e;
+    g_dump.tid = GetCurrentThreadId();
+    g_dump.ok = FALSE;
+    g_dump.helper = NULL;
+    HANDLE th = CreateThread(NULL, 0, dump_thread, NULL, 0, NULL);
+    DWORD w = th ? WaitForSingleObject(th, 10000) : WAIT_FAILED;
+    HANDLE helper = g_dump.helper;
+    if (w == WAIT_TIMEOUT && helper) TerminateProcess(helper, 1);   /* our own helper, by its handle */
+    if (th) CloseHandle(th);
+    if (w != WAIT_TIMEOUT && helper) CloseHandle(helper);   /* on a time-out dump_thread may still use it: left open */
+    fprintf(stderr, "[crash] %s %s\n",
+            w == WAIT_TIMEOUT ? "the minidump took over 10 s, given up:" : g_dump.ok ? "minidump written to" : "could not write the minidump",
+            g_dump.path);
+    fflush(stderr);
 }
 
+/* One crash is reported.  A second thread that faults meanwhile waits for
+ * that report (at most 30 s) instead of ending the process under it; the
+ * reporting thread faulting again inside its own report goes straight on. */
+static volatile LONG g_crash_tid, g_crash_done;
 static LONG WINAPI log_crash_filter(EXCEPTION_POINTERS *e) {
-    crash_report(e);
-    sh4rt_log_flush();
+    const LONG me = (LONG)GetCurrentThreadId();
+    const LONG first = InterlockedCompareExchange(&g_crash_tid, me, 0);
+    if (first == 0) {
+        if (e && e->ExceptionRecord) {
+            if (e->ExceptionRecord->ExceptionCode == EXCEPTION_STACK_OVERFLOW)
+                crash_overflow_line(e->ExceptionRecord->ExceptionAddress);   /* before anything that needs stack */
+            crash_report(e);
+        }
+        sh4rt_log_flush();
+        InterlockedExchange(&g_crash_done, 1);
+    } else if (first != me) {
+        for (int i = 0; i < 600 && !g_crash_done; i++) Sleep(50);
+    }
     return g_prev_filter ? g_prev_filter(e) : EXCEPTION_CONTINUE_SEARCH;
 }
 
@@ -385,6 +520,11 @@ static BOOL WINAPI log_ctrl_handler(DWORD type) {
 static void log_init_target(void);
 static int log_pipe(HANDLE orig, int console);
 void sh4rt_log_init(void) {
+    /* the emulation thread (this one) keeps 64 KiB of stack for its crash
+     * report after a stack overflow (else about a page: the report's first
+     * line could end the process before it is out); the game's host fibers
+     * set their own (fiber.c fiber_main: the guarantee is per fiber) */
+    sh4rt_log_stack_guarantee();
     log_init_target();
     if (setvbuf(stderr, NULL, _IOFBF, 1 << 16) == 0) {
         HANDLE t = CreateThread(NULL, 0, flush_thread, NULL, 0, NULL);
@@ -557,6 +697,9 @@ const char *sh4rt_log_path(void) { return g_log_path[0] ? g_log_path : NULL; }
 double sh4rt_log_flush_take(unsigned *slow) { if (slow) *slow = 0; return 0.0; }
 void sh4rt_log_flush(void) {}
 void sh4rt_log_set_quit_hook(void (*hook)(void)) { (void)hook; }
+void sh4rt_log_crash_helper(void) {}
+int sh4rt_crash_dump_main(int argc, char **argv) { (void)argc; (void)argv; return 2; }
+void sh4rt_log_stack_guarantee(void) {}
 void sh4rt_log_init(void) {
     const char *e = getenv("ILLBLEED_LOG");
     if (e && *e && strcmp(e, "0") && strcmp(e, "none") && strcmp(e, "off"))

@@ -2,6 +2,27 @@
 
 STILLBLEED's releases, newest first. Version numbers are the git tags.
 
+## v1.1.1 (2026-12-15)
+### New
+- **Controller shortcuts in the quick menu: X quick saves and Y opens Quick load,** from anywhere in the menu. Small X and Y buttons beside those rows show it while you use the controller.
+- **Assists in the quick menu:** switch them on or off without opening Settings (the same switches as Settings > Assists, saved the same way). A switches one; Right switches it on and Left off, and Left on one that is off goes back. The row reads "Assists · On" while any is on.
+
+### Fixes
+- **The quick menu's Volume and Brightness sliders no longer freeze the game** when clicked or dragged while the setting is not a multiple of 5 (for example a volume of 33 typed into the settings file).
+- **Shift+F1 over the quick menu no longer leaves the controls dead.** With developer mode off it now just says how to turn it on and the quick menu stays open.
+- **Quit game and Title screen in the quick menu work with the controller and keyboard.** Choosing them with A, Enter or Space cancelled the question at once (a mouse click worked).
+- **Esc frees the mouse again in a window.** Since 1.1.0 Esc opened the quick menu but the mouse was captured again when it closed; now it stays free until you click in the game.
+- **Quick-save pictures show the right moment** with the Vulkan renderer. A quick save could get an older picture (or none) when the game was mid-frame.
+- **A quick save that could not be written keeps the previous one's picture.** When another program held the file, the previous quick save was put back but lost its picture and area in the Quick load list.
+- **The quick menu's Quick save row no longer stays on "Saving…"** when a save fails; the message says why.
+- **Vulkan copes better when the graphics card runs short of memory:** busy scenes at high resolutions no longer stutter and keep their see-through effects where they fitted before, textures are no longer garbled after a rare failed frame, and a lower MSAA level works after a higher one ran out of memory (picking the setting again tries again).
+- **Crash reports are more reliable:** the log's last lines are saved before anything else, also when the game runs out of stack, and the crash file is now written by a separate process that gets at most 10 seconds, so writing it can no longer freeze the game.
+- **The first-start and start-screen texts say where Settings is now:** F1, or the quick menu (Back on the controller, Esc). They still said Back opens Settings.
+- **The Back + RB / LB quick save / load shortcut is easier to press:** it now works with the two buttons pressed in either order or together, and while other buttons are held, which keep working in the game. Each press does one quick save or load.
+- **A quick save pressed just after a quick load no longer replaces that load** (it moved the save you were loading to the backups); the quick save is skipped.
+- **The Quick load list no longer misses a quick save made just as it was being read.**
+- **F1 closes Settings for good** when it was opened from the quick menu and the assists notice comes up first; answering the notice went back to the quick menu.
+
 ## v1.1.0 (2026-12-14)
 The handheld update: a quick menu on Back (and Esc) with quick save, quick load with pictures, brightness, volume and the camera switches; Illbleed's own menu sounds; menus readable and tappable on handheld screens; a lighter Auto resolution on integrated GPUs; fewer hitches with Vulkan; and settings that are no longer lost when the game is closed unusually.
 

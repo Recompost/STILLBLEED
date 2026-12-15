@@ -142,7 +142,9 @@ enum { OIT_FRAG_BYTES = 32, OIT_HEADER_BYTES = 32 };
 enum { MVP_OP, MVP_TOGGLE, MVP_CLOSE_INCL, MVP_CLOSE_EXCL, MVP_APPLY, MVP_TR, MVP_LIST };
 enum { MV_HEADER_BYTES = 32, MV_ENTRY_BYTES = 12 };
 
-typedef struct { uint64_t key, last_use; vimg im; } gtex;
+/* uploaded: its upload was submitted (an image made by a render that failed
+ * before its submission is uploaded by the next render that uses it) */
+typedef struct { uint64_t key, last_use; vimg im; int uploaded; } gtex;
 /* smooth_textures (hostopt.h): a texture the game sends without mipmaps gets
  * a generated chain (linear blits, a 2x2 box per level), under its own cache
  * key; 3D draws with linear filtering then sample it trilinear and
@@ -183,6 +185,8 @@ static struct {
     VkDeviceMemory oit_frags_mem, oit_heads_mem;
     uint32_t oit_cap;         /* fragments the buffer holds */
     uint32_t oit_ahead;       /* a completed frame filled 3/4 of it: grow to this before the next (0 = no) */
+    uint64_t oit_fail;        /* the fewest fragments that could not be allocated at oit_fail_w x _h (0 = none) */
+    uint32_t oit_fail_w, oit_fail_h;
     uint32_t tex_trim_left;   /* stale textures still to free (tex_trim, a few a render) */
     VkDeviceSize oit_heads_size;
     vbuf oit_hdr;             /* host copy of the header (overflow check) */
@@ -240,6 +244,7 @@ static struct {
     int fms;                  /* MSAA samples of the frame being recorded (1 = none) */
     int ms_failed;            /* MSAA images could not be allocated at this size: off */
     uint32_t ms_fail_w, ms_fail_h;
+    int ms_fail_s;            /* the sample count that failed: fewer are still tried */
     char aa_status[96];
     VkShaderModule fs_oit_ms, cs_resolve_ms, mv_tr_oit_ms_fs, mv_apply_ms_fs, cs_present;
     VkDescriptorSetLayout pd_dlayout;   /* presentation area filter (pvr_present_down.comp) */
@@ -2037,11 +2042,18 @@ static int pos_finite(float z) { return z > 0.f && z < 3.0e38f; }
 
 /* per-pixel list storage for W x H pixels and at least `frags` fragments
  * (renders in flight use the old buffers: the queue goes idle before one is
- * freed) */
+ * freed).  A larger fragment buffer is made before the old one is freed; when
+ * old + new do not fit at once the old one is freed and the new size made
+ * alone; when even that fails the old size is made again (0 is returned) and
+ * only then is the new size not tried again at this picture size.  It was
+ * freed first with no way back, so each frame then lost the buffer that
+ * fitted, failed, overflowed and grew again. */
 static int oit_ensure(uint32_t W, uint32_t H, uint64_t frags) {
     VkDeviceSize heads = OIT_HEADER_BYTES + (VkDeviceSize)W * H * 4;
     if (frags < (uint64_t)W * H / 2) frags = (uint64_t)W * H / 2;
     if (frags > (1u << 26)) frags = 1u << 26;
+    if (g.oit_fail && (g.oit_fail_w != W || g.oit_fail_h != H)) g.oit_fail = 0;   /* another picture size: try again */
+    if (g.oit_fail && frags >= g.oit_fail && (!g.oit_frags || g.oit_cap < frags)) return 0;
     if (rf_n && ((g.oit_heads && g.oit_heads_size < heads) || (g.oit_frags && g.oit_cap < frags))) queue_idle(g.queue);
     if (!g.oit_heads || g.oit_heads_size < heads) {
         dbuf_free(&g.oit_heads, &g.oit_heads_mem);
@@ -2054,10 +2066,58 @@ static int oit_ensure(uint32_t W, uint32_t H, uint64_t frags) {
     if (frags < (uint64_t)W * H / 2) frags = (uint64_t)W * H / 2;   /* first guess: half a layer */
     if (frags > (1u << 26)) frags = 1u << 26;                        /* 2 GiB of fragments */
     if (!g.oit_frags || g.oit_cap < frags) {
-        dbuf_free(&g.oit_frags, &g.oit_frags_mem);
-        g.oit_cap = 0;
-        if (!dbuf_make(&g.oit_frags, &g.oit_frags_mem, (VkDeviceSize)frags * OIT_FRAG_BYTES, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT))
+        VkBuffer nb = VK_NULL_HANDLE;
+        VkDeviceMemory nm = VK_NULL_HANDLE;
+        /* test hook (ILLBLEED_VK_TEST_OIT_GROW_FAIL, test_gpu_oit_grow_alone):
+         * 1, old + new never fit at once; 2, a larger size never fits at all */
+        static int grow_fail = -1;
+        if (grow_fail < 0) {
+            const char *e = getenv("ILLBLEED_VK_TEST_OIT_GROW_FAIL");
+            grow_fail = e && (*e == '1' || *e == '2') ? *e - '0' : 0;
+        }
+        if ((grow_fail && g.oit_frags) ||
+            !dbuf_make(&nb, &nm, (VkDeviceSize)frags * OIT_FRAG_BYTES, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)) {
+            const uint32_t old_cap = g.oit_frags ? g.oit_cap : 0;
+            if (old_cap) {
+                /* old + new did not fit at once: free the old one (the queue
+                 * is idle: above) and make the new size alone, as 1.1.0 did */
+                if (rf_n) queue_idle(g.queue);
+                dbuf_free(&g.oit_frags, &g.oit_frags_mem);
+                g.oit_cap = 0;
+                if (grow_fail != 2 && dbuf_make(&g.oit_frags, &g.oit_frags_mem, (VkDeviceSize)frags * OIT_FRAG_BYTES,
+                              VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)) {
+                    g.oit_cap = (uint32_t)frags;
+                    fprintf(stderr, "[vk] per-pixel lists of %llu fragments made after the old %u were freed\n",
+                            (unsigned long long)frags, old_cap);
+                    return 1;
+                }
+                /* the new size cannot be made at all: the old size again, so
+                 * the scenes that fitted keep fitting */
+                if (dbuf_make(&g.oit_frags, &g.oit_frags_mem, (VkDeviceSize)old_cap * OIT_FRAG_BYTES,
+                              VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)) {
+                    g.oit_cap = old_cap;
+                } else {   /* not even that (another program took the memory): the smallest, half a layer */
+                    uint64_t lo = (uint64_t)W * H / 2;
+                    if (lo > (1u << 26)) lo = 1u << 26;
+                    if (lo < old_cap && dbuf_make(&g.oit_frags, &g.oit_frags_mem, (VkDeviceSize)lo * OIT_FRAG_BYTES,
+                                                  VK_BUFFER_USAGE_STORAGE_BUFFER_BIT))
+                        g.oit_cap = (uint32_t)lo;
+                    fprintf(stderr, "[vk] the per-pixel lists' old %u fragments could not be made again (now %u)\n", old_cap,
+                            g.oit_cap);
+                }
+            }
+            if (!g.oit_fail || frags < g.oit_fail) {
+                g.oit_fail = frags;
+                g.oit_fail_w = W;
+                g.oit_fail_h = H;
+                fprintf(stderr, "[vk] cannot allocate per-pixel lists of %llu fragments at %ux%u: not tried again at this size\n",
+                        (unsigned long long)frags, W, H);
+            }
             return 0;
+        }
+        dbuf_free(&g.oit_frags, &g.oit_frags_mem);
+        g.oit_frags = nb;
+        g.oit_frags_mem = nm;
         g.oit_cap = (uint32_t)frags;
     }
     return 1;
@@ -2706,7 +2766,7 @@ static int ms_samples(uint32_t W, uint32_t H) {
         snprintf(g.aa_status, sizeof g.aa_status, "MSAA unsupported on this device: off");
         return 1;
     }
-    if (g.ms_failed && g.ms_fail_w == W && g.ms_fail_h == H) {
+    if (g.ms_failed && g.ms_fail_w == W && g.ms_fail_h == H && s >= g.ms_fail_s) {
         snprintf(g.aa_status, sizeof g.aa_status, "MSAA %dx: out of GPU memory at %ux%u: off", s, W, H);
         return 1;
     }
@@ -2761,6 +2821,7 @@ static int ms_ensure(uint32_t W, uint32_t H, int s, int mv) {
         g.ms_failed = 1;
         g.ms_fail_w = W;
         g.ms_fail_h = H;
+        g.ms_fail_s = s;
         fprintf(stderr, "[vk] cannot allocate %dx multisampled images at %ux%u: MSAA off at this size\n", s, W, H);
     }
     return ok;
@@ -2800,6 +2861,16 @@ static unsigned frame_scale(const pvr_rlist *rl) {
         s = s2;
     }
     return s;
+}
+
+/* the textures a render's command buffer uploads, once it is submitted */
+static void tex_mark_uploaded(const pvr_texture *const *ups, uint32_t nup, int smooth) {
+    for (uint32_t i = 0; i < nup; i++) {
+        const pvr_texture *t = ups[i];
+        int gen = smooth && t->levels == 1 && (t->width > 1 || t->height > 1);
+        gtex *gt = tex_find(gen ? t->key ^ GENMIP_SALT : t->key);
+        if (gt) gt->uploaded = 1;
+    }
 }
 
 /* records and submits one render; defer = 0 waits and reads back (returns
@@ -3025,15 +3096,17 @@ static int render_into(const pvr_rlist *rl, int si, unsigned scale, uint32_t *rg
         gens[i] = (uint8_t)gen;
         uint64_t key = gen ? t->key ^ GENMIP_SALT : t->key;
         gtex *gt = tex_find(key);
-        if (!gt || !gt->im.img) {
+        if (!gt || !gt->im.img || (!gt->uploaded && gt->last_use != g.frame)) {
             if (!gt) gt = tex_add(key);
-            uint32_t levels = gen ? genmip_levels(t->width, t->height) : t->levels;
-            g_img_pooled = 1;
-            if (!img_make(&gt->im, t->width, t->height, levels, TEXEL_FMT,
-                          VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-                              (gen ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0),
-                          VK_IMAGE_ASPECT_COLOR_BIT))
-                return 0;
+            if (!gt->im.img) {   /* else made by a render that failed before its submission: uploaded now */
+                uint32_t levels = gen ? genmip_levels(t->width, t->height) : t->levels;
+                g_img_pooled = 1;
+                if (!img_make(&gt->im, t->width, t->height, levels, TEXEL_FMT,
+                              VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                                  (gen ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0),
+                              VK_IMAGE_ASPECT_COLOR_BIT))
+                    return 0;
+            }
             if (nup + 1 > cap_ups) {
                 uint32_t n = cap_ups ? cap_ups * 2 : 64;
                 const pvr_texture **nu = (const pvr_texture **)realloc((void *)ups, n * sizeof *nu);
@@ -3426,6 +3499,7 @@ drawn:
         sub.pCommandBuffers = &g.cmd;
         vkResetFences(g.dev, 1, &g.fence);
         if (queue_submit(g.queue, &sub, g.fence) != VK_SUCCESS) { fprintf(stderr, "[vk] render submission failed\n"); return 0; }
+        tex_mark_uploaded(ups, nup, smooth);
         rframe *f = &RF[rf_cur];
         f->active = 1;
         f->redo = 0;
@@ -3445,6 +3519,7 @@ drawn:
     }
     int64_t tq = hostprof_ticks();
     if (!submit_wait()) { fprintf(stderr, "[vk] render submission failed\n"); return 0; }
+    tex_mark_uploaded(ups, nup, smooth);
     hostprof_add(HOSTPROF_GPU, hostprof_ticks() - tq);
     fence_note(now_ms() - t_rec, rf_gpu_ms(rf_cur), 0, 0);
     return render_after(rl, si, scale, rgba, high, oit, mv, mv_tr, w, h, W, H, t_start, t_rec);
@@ -3491,7 +3566,23 @@ static int render_after(const pvr_rlist *rl, int si, unsigned scale, uint32_t *r
                 rf_redo_after(si);
                 return r;
             }
-            fprintf(stderr, "[vk] per-pixel lists overflow (%u fragments): some translucency dropped\n", used);
+            {   /* the first, then one line every 5 s with how many frames it was (one a frame
+                 * while the buffer cannot grow was 200,000 lines an hour) */
+                static double last_ms;
+                static unsigned skipped;
+                double t = now_ms();
+                if (last_ms == 0.0 || t - last_ms >= 5000.0) {
+                    if (skipped)
+                        fprintf(stderr, "[vk] per-pixel lists overflow (%u fragments): some translucency dropped "
+                                        "(%u more frames since the last line)\n", used, skipped);
+                    else
+                        fprintf(stderr, "[vk] per-pixel lists overflow (%u fragments): some translucency dropped\n", used);
+                    last_ms = t;
+                    skipped = 0;
+                } else {
+                    skipped++;
+                }
+            }
         }
         if (used > g.oit_cap - g.oit_cap / 4) {   /* near full: the next frame grows first (regrow_size's margin) */
             const uint64_t want = (uint64_t)used + used / 2 + 4096;
@@ -3757,6 +3848,7 @@ void pvr_vk_set_output(uint32_t w, uint32_t h) {
 }
 void pvr_vk_set_aa(int aa) {
     g.aa = aa >= 0 && aa < AA_COUNT ? aa : AA_OFF;
+    g.ms_failed = 0;   /* a setting picked again: MSAA tried again (a failure was kept for the session) */
     if (g.aa != AA_OFF && g.ready && dm_aa_samples(g.aa) > 1 && dm_clamp_samples(dm_aa_samples(g.aa), g.ms_counts) <= 1)
         fprintf(stderr, "[vk] %s: MSAA is not supported on this device: off\n", dm_aa_names[g.aa]);
     if (g.aa == AA_OFF) snprintf(g.aa_status, sizeof g.aa_status, "off");

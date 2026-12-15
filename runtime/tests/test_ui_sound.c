@@ -362,5 +362,5 @@ int main(int argc, char **argv) {
     test_menu_gate();
     int game = argc > 1 && test_game_file(argv[1]);
     printf("test_ui_sound: %d passed, %d failed%s\n", g_pass, g_fail, game ? "" : " (no SAMPLE.MLT: the game's own not checked)");
-    return g_fail ? 1 : 0;
+    return g_fail ? 1 : game ? 0 : 77;   /* 77: ctest SKIP, the game's own file not checked */
 }

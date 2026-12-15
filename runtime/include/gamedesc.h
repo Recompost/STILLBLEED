@@ -1,6 +1,6 @@
 /* What the shared menus need to know about the game (game_illbleed.c for
  * this one): the wordmark, the area a quick save was made in, and the game's
- * own options for the quick menu's small submenu.  The quick menu
+ * own options for the quick menu's small submenu and its Assists column.  The quick menu
  * (overlay_quickmenu.cpp) never names a game: another recompilation provides
  * its own descriptor and reuses the menu as it is. */
 #ifndef GAMEDESC_H
@@ -39,6 +39,23 @@ typedef struct {
     void (*changed)(void);
 } game_toggle;
 int game_quick_toggles(const game_toggle **out);
+
+/* The game's assists (options that change how the game plays), for the
+ * quick menu's Assists column: the same options Settings' Assists page
+ * switches.  label and key (the ini key) are Settings'; desc is Settings'
+ * description; line is the quick menu's one-line description under the row.
+ * value: the option, non-zero while the assist is active (what bug reports
+ * record; any one makes the quick menu's row read "Assists · On");
+ * shown_inverted: the switch shows its opposite (an option stored as "not
+ * on").  Returns the count (0: the game has none in the table; the quick
+ * menu then has no Assists row). */
+typedef struct {
+    const char *label, *key, *desc, *line;
+    int *value;
+    int shown_inverted;
+} game_assist;
+int game_assists(const game_assist **out);
+int game_assists_on(void);   /* how many are active */
 
 #ifdef __cplusplus
 }

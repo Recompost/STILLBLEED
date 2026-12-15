@@ -67,6 +67,10 @@ static uint64_t g_renders, g_vblanks, g_shown;
 static int g_log_left = -1;
 static uint32_t *g_scan;           /* last scanned-out frame, 0xAARRGGBB */
 static int g_scan_w, g_scan_h, g_scan_ok;
+/* the size g_scan's pixels were scanned at: the GPU branches of pvr_vblank set
+ * g_scan_w / g_scan_h to the displayed size without scanning, so a reader of
+ * the pixels uses these (the buffer may be smaller than g_scan_w * g_scan_h) */
+static int g_scan_px_w, g_scan_px_h;
 static const char *g_dump_dir;
 static int g_dump_every = 30, g_dump_high;
 static const char *g_rlist_dir;
@@ -1710,9 +1714,9 @@ static void report_frame(int slot) {
             snprintf(what, sizeof what, "the software renderer's picture, %ux%u (internal resolution %ux)", w, h, pvr_soft_scale());
         }
     }
-    if (!px && g_scan_ok && g_scan && g_scan_w > 0 && g_scan_h > 0) {
-        w = (uint32_t)g_scan_w;
-        h = (uint32_t)g_scan_h;
+    if (!px && g_scan_ok && g_scan && g_scan_px_w > 0 && g_scan_px_h > 0) {
+        w = (uint32_t)g_scan_px_w;
+        h = (uint32_t)g_scan_px_h;
         px = (uint32_t *)malloc((size_t)w * h * 4);
         if (px) memcpy(px, g_scan, (size_t)w * h * 4);
         snprintf(what, sizeof what, "the native scan-out, %ux%u%s", w, h,
@@ -1733,9 +1737,14 @@ static void report_frame(int slot) {
  * report_frame takes it (no overlay, no display gamma), cropped to 16:9 at
  * the centre and reduced by averaging */
 static int g_thumb_slot = -1;
+static uint64_t g_thumb_vb, g_scan_vb;   /* the vblank g_thumb_slot was set at; of the last native scan */
 int pvr_thumb_grab(uint32_t *out, int ow, int oh) {
     uint32_t *px = NULL, w = 0, h = 0;
     int rgba = 0;   /* px is RGBA8 (R low), else 0xAARRGGBB */
+    /* renders in flight complete first, as for a bug report's picture: the
+     * read-backs below fail while one is, and the picture was an old one */
+    pvr_sync_reason = SYNC_STATE;
+    pvr_render_sync();
     int slot = g_thumb_slot;
     const uint32_t *src = NULL;
     if (g_vk && slot >= 0 && pvr_vk_slot_size(slot, &w, &h) && w && h) {
@@ -1753,7 +1762,14 @@ int pvr_thumb_grab(uint32_t *out, int ow, int oh) {
     }
     int sw = 0, sh = 0;
     if (!src && g_scan_ok && (src = soft_slot_pic(slot, &sw, &sh)) != NULL) { w = (uint32_t)sw; h = (uint32_t)sh; }
-    if (!src && g_scan_ok && g_scan && g_scan_w > 0 && g_scan_h > 0) { src = g_scan; w = (uint32_t)g_scan_w; h = (uint32_t)g_scan_h; }
+    /* the native scan only when it was made at the vblank of the picture
+     * presented last: after a GPU slot whose read-back failed it is whatever
+     * was scanned natively last, possibly minutes old (no picture then) */
+    if (!src && g_scan_vb == g_thumb_vb && g_scan_ok && g_scan && g_scan_px_w > 0 && g_scan_px_h > 0) {
+        src = g_scan;
+        w = (uint32_t)g_scan_px_w;
+        h = (uint32_t)g_scan_px_h;
+    }
     if (!src || w < 16 || h < 9) {
         free(px);
         return 0;
@@ -1970,7 +1986,12 @@ void pvr_vblank(sh4_ctx *c, int odd) {
             }
         }
         g_scan_ok = pvr_scanout(regs, sh4rt_vram(), odd, &g_scan, &g_scan_w, &g_scan_h);
-        if (g_scan_ok) g_shown++;
+        if (g_scan_ok) {
+            g_shown++;
+            g_scan_px_w = g_scan_w;
+            g_scan_px_h = g_scan_h;
+            g_scan_vb = g_vblanks;
+        }
         slot = displayed_slot(regs);
     scanned:;
     }
@@ -1981,7 +2002,10 @@ void pvr_vblank(sh4_ctx *c, int odd) {
     if (slot >= 0 && g_scan_ok) { g_last_gpu_slot = slot; g_last_gpu_vb = g_host_vb; }
     shown = load_hold_slot(slot);
 #endif
-    if (need_scan) g_thumb_slot = shown;   /* a quick save's picture (pvr_thumb_grab): the last one scanned */
+    if (need_scan) {   /* a quick save's picture (pvr_thumb_grab): the last one scanned */
+        g_thumb_slot = shown;
+        g_thumb_vb = g_vblanks;
+    }
     if (dumping && g_scan_ok) {
         char path[1024];
         snprintf(path, sizeof path, "%s/frame_%06llu.bmp", g_dump_dir, (unsigned long long)g_vblanks);

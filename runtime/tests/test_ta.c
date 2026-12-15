@@ -736,6 +736,24 @@ static void test_framebuffer(void) {
     uint16_t t;
     memcpy(&t, sh4rt_vram() + 0x300000 + 2 * (5 * 64 + 7), 2);
     CHECK(t == 0xF800, "render to texture writes 565 through the 64-bit path (got %04X)", t);
+    /* an empty X clip (min = width, max at or past the right edge) writes
+     * nothing: the fast path wrote 4 bytes 4 GiB past its row buffer, once a
+     * row */
+    {
+        REG(0x005F8048u) = 6;                       /* ARGB8888 display framebuffer */
+        REG(0x005F8060u) = 0x200000;
+        REG(0x005F804Cu) = 64 * 4 / 8;
+        static uint8_t before[64 * 64 * 8];
+        memcpy(before, sh4rt_vram() + 0x400000, sizeof before);   /* 0x200000's words (64-bit-path offsets) */
+        pvr_ta_reset();
+        quad_packed(0, ISP(7, 0), TSP(1, 0, 0, 0, 0, 0, 0), 0, 0, 64, 64, 1, 0xFF00FFFFu);
+        eol();
+        feed();
+        REG(0x005F8068u) = 64u | 63u << 16;         /* FB_X_CLIP: min 64, max 63 */
+        pvr_render(pvr_ta_list(), regs, sh4rt_vram(), NULL, &st);
+        CHECK(!memcmp(before, sh4rt_vram() + 0x400000, sizeof before), "an empty X clip writes nothing");
+        REG(0x005F8068u) = 63u << 16;
+    }
     free(scan);
 }
 

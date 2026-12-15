@@ -79,6 +79,9 @@ void sh4rt_ss_run(sh4_ctx *c, const char *binary_path, void (*boot)(sh4_ctx *c))
  * its own position). */
 void sh4rt_ss_request(int load, const char *path, int from_script);
 int sh4rt_ss_pending(void);   /* a request waits for its safe point (bug reports wait for it) */
+/* a request waits, a player's save is being written, or its result is not
+ * yet shown (the quick menu's "Saving..." lasts while this is 1) */
+int sh4rt_ss_busy(void);
 /* the quick_saves option (hostopt.h): 1 = F5 / F9 / Shift+F9, the script's
  * `quick` items and the Developer page's slots may go on; 0 = off, and the
  * player has been told ("Quick saves are off (Settings > Saves)", also logged
@@ -120,6 +123,7 @@ int sh4rt_ss_section_test(void (*io_fn)(ss_io *io), size_t (*patch)(uint8_t *buf
  * the requests are cleared */
 void sh4rt_ss_test_writer(int writing, int failed);
 int sh4rt_ss_test_load_check(void);
+int sh4rt_ss_test_req(void);   /* the request waiting: 0 none, 1 a load, 2 a save */
 /* a window exists (pvr_display.c): a player's save / load waits at later
  * safe points while the previous save is still being written, instead of
  * joining the writer on the emulation thread */

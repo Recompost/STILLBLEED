@@ -13,7 +13,9 @@
  * at once, so Steam Input and Windows chords keep working) or Esc opens it
  * over the game, paused as for Settings: Resume, Quick save / load,
  * brightness, volume, camera toggles, All settings, Bug report, Controls,
- * Title screen, Quit game.  Back, B or Esc closes it (B / Esc first shut an
+ * Title screen, Quit game.  The pad's X quick saves and Y opens the Quick
+ * load column from anywhere in it (button caps beside the two rows while the
+ * pad is in use).  Back, B or Esc closes it (B / Esc first shut an
  * open column).  All settings and Controls open Settings; B or Esc there
  * comes back to it.
  *
@@ -49,10 +51,11 @@
  * (the first-launch question); `all` cycles through them; calibrate (the
  * brightness calibration), start (the start screen), notice (the
  * gameplay notice, over the Assists page), quit and title (Settings' Quit
- * game and Title screen questions), quick, quickload and quickcam (the
- * quick menu, its Quick load and Camera / movement columns; the focus a row
- * label, save=<k> / <n> a column row, saved=icon / saved=text the Quick save
- * row just after a save), not in `all`.  The picture under
+ * game and Title screen questions), quick, quickload, quickcam and
+ * quickassist (the quick menu, its Quick load, Camera / movement and Assists
+ * columns; the focus a row label, save=<k> / <n> a column row, saved=icon /
+ * saved=text the Quick save row just after a save, note / note=<n> the
+ * Assists column's note), not in `all`.  The picture under
  * the menu is as presented (the display gamma applied).
  * ILLBLEED_OVERLAY_TEST_HOVER=<label> puts the mouse over that row, so its
  * description is in the screenshot; ILLBLEED_OVERLAY_TEST_FOCUS=<label>
@@ -66,8 +69,15 @@
  * tests take the same paths as a player; aspect=<n> picks an aspect as the
  * Display page's row does (its confirm-or-revert question included).  The
  * quick menu: quick (opens it, as Back), qm=<row label> (that row
- * activated, as A), qmload=<k> (a save in the Quick load column), qmright,
- * qmback (B), close.
+ * activated, as A), qmload=<k> (a save in the Quick load column), qmassist=<k>
+ * (row k of the Assists column switched, as A), qmx / qmy
+ * (the pad's X: quick save, Y: the Quick load column), qmright,
+ * qmback (B), qmsel=<row label> (focused only), qmslide=<Brightness|Volume>,
+ * <0..1> (a click on that slider), close.  Keys: key=<Enter|Space|Left|Right|
+ * Up|Down|PadA> (pressed, then released, a frame each), keyhold=<key>,<frames>
+ * (held that long, key repeat included), key=F1 and key=Shift+F1 (as the
+ * window procedure takes them).  With the quick menu up each step also logs
+ * its open column (qm_test_col).
  */
 #include "overlay_internal.h"
 #include "imgui_internal.h"   /* item flags (disabled rows), the current window's clip rect */
@@ -2097,6 +2107,7 @@ static void page_s_help() {
     draw_updates_section();   /* overlay_updates.cpp */
     section("KEYS AND BUTTONS");
     help_key("Back (View)  /  Esc", "The quick menu: resume, quick save / load, brightness, volume, camera, all settings. "
+                                    "In it, X quick saves and Y opens Quick load. "
                                     "The game is paused while it is open; Back, B or Esc closes it.");
     help_key("F1", "Settings. The game is paused while it is open; F1, Back or B closes it.");
     help_key("LB / RB  (Shift+Tab / Tab)", "In Settings: the tab on the left / right.");
@@ -3162,6 +3173,9 @@ static void draw_quit(const ImGuiIO &io) {
     ImVec2 ds = io.DisplaySize;
     ImGui::SetNextWindowPos(ImVec2(0, 0), ImGuiCond_Always);
     ImGui::SetNextWindowSize(ds, ImGuiCond_Always);
+    /* its first frame: the A / Enter / Space that opened it (the quick menu's
+     * row, the same frame) is not also its answer (it was: Cancel) */
+    const bool first = g_quit_focus;
     if (g_quit_focus) ImGui::SetNextWindowFocus();
     g_quit_focus = false;
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.f);
@@ -3183,7 +3197,7 @@ static void draw_quit(const ImGuiIO &io) {
     auto P = [](ImGuiKey k) { return ImGui::IsKeyPressed(k, false); };
     if (P(ImGuiKey_LeftArrow) || P(ImGuiKey_GamepadDpadLeft) || P(ImGuiKey_GamepadLStickLeft)) sel_to(&g_quit_sel, 0);
     if (P(ImGuiKey_RightArrow) || P(ImGuiKey_GamepadDpadRight) || P(ImGuiKey_GamepadLStickRight)) sel_to(&g_quit_sel, 1);
-    bool act = P(ImGuiKey_Enter) || P(ImGuiKey_KeypadEnter) || P(ImGuiKey_Space) || P(ImGuiKey_GamepadFaceDown);
+    bool act = !first && (P(ImGuiKey_Enter) || P(ImGuiKey_KeypadEnter) || P(ImGuiKey_Space) || P(ImGuiKey_GamepadFaceDown));
     int pick = -1;
     if (dialog_button(dl, "Quit##quit", ImRect(ImVec2(r.Min.x + p, y), ImVec2(r.Min.x + p + bw, y + bh)), false,
                       g_quit_sel == 0))
@@ -3209,6 +3223,7 @@ static void draw_title(const ImGuiIO &io) {
     ImVec2 ds = io.DisplaySize;
     ImGui::SetNextWindowPos(ImVec2(0, 0), ImGuiCond_Always);
     ImGui::SetNextWindowSize(ds, ImGuiCond_Always);
+    const bool first = g_title_focus;   /* as draw_quit: the key that opened it is not its answer */
     if (g_title_focus) ImGui::SetNextWindowFocus();
     g_title_focus = false;
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.f);
@@ -3230,7 +3245,7 @@ static void draw_title(const ImGuiIO &io) {
     auto P = [](ImGuiKey k) { return ImGui::IsKeyPressed(k, false); };
     if (P(ImGuiKey_LeftArrow) || P(ImGuiKey_GamepadDpadLeft) || P(ImGuiKey_GamepadLStickLeft)) sel_to(&g_title_sel, 0);
     if (P(ImGuiKey_RightArrow) || P(ImGuiKey_GamepadDpadRight) || P(ImGuiKey_GamepadLStickRight)) sel_to(&g_title_sel, 1);
-    bool act = P(ImGuiKey_Enter) || P(ImGuiKey_KeypadEnter) || P(ImGuiKey_Space) || P(ImGuiKey_GamepadFaceDown);
+    bool act = !first && (P(ImGuiKey_Enter) || P(ImGuiKey_KeypadEnter) || P(ImGuiKey_Space) || P(ImGuiKey_GamepadFaceDown));
     int pick = -1;
     if (dialog_button(dl, "Return##title", ImRect(ImVec2(r.Min.x + p, y), ImVec2(r.Min.x + p + bw, y + bh)), false,
                       g_title_sel == 0))
@@ -3308,7 +3323,7 @@ static void prompt_choose(int p) {
     save_settings();
     g_prompt = false;
     set_capture(menu_up());
-    note("%s settings. F1, or Back on the pad, changes them any time.", p == PRESET_ENHANCED ? "Enhanced" : "Original");
+    note("%s settings. F1, or the quick menu (Back / Esc), changes them any time.", p == PRESET_ENHANCED ? "Enhanced" : "Original");
     g_toast = true;
     g_msg_until = now_s() + 8.0;
     fprintf(stderr, "[overlay] first launch: %s chosen\n", hostopt_preset_names[p]);
@@ -3341,7 +3356,7 @@ static void draw_prompt(const ImGuiIO &io, bool focus) {
         "As on the Dreamcast: 4:3, the game's own camera and controls, saving only where the game lets you.",
         "Widescreen fullscreen, sharp HUD, fast loading, save states (F5 / F9), right-stick camera, non-inverted look, "
         "easier running, subtle spot hints."};
-    const char *later = "You can change this, or any single option, later in Settings (F1, or Back on the pad).";
+    const char *later = "You can change this, or any single option, later: F1, or the quick menu (Back / Esc).";
     bool upd = update_slot_open();
     if (!upd && g_prompt_sel == 2) g_prompt_sel = 1;
     float cw = floorf(fminf(fpx(900.f), ds.x * 0.88f)), gap = fpx(20.f), cp = fpx(26.f);
@@ -3522,7 +3537,7 @@ static void draw_start(const ImGuiIO &io, bool focus) {
     static const char *const ids[4] = {"Start##start", "Settings##start", "Controls##start", "Quit##start"};
     static const char *const names[4] = {"START", "SETTINGS", "CONTROLS", "QUIT"};
     static const char *const lines[4] = {
-        "Starts the game. F1, or Back on the pad, opens Settings at any time; the game pauses while it is open.",
+        "Starts the game. In play, F1 opens Settings and Back (Esc) the quick menu; the game pauses while either is open.",
         "Display, controls, audio, gameplay, assists and saves.", "The camera, the pad's buttons, the keyboard and mouse.",
         "Closes STILLBLEED."};
     if (live) {
@@ -3833,16 +3848,23 @@ static void set_open(bool open) {
  * menu, or close it when it is the one open */
 static void toggle_menu(int menu) {
     if (g_prompt) return;
+    /* hidden for players: say how to turn it on.  Before the quick menu is
+     * taken down: Shift+F1 over it closed it without giving the game its
+     * controls back (the capture stayed on) */
+    if (menu == MENU_DEV && !hostopt_developer() && !(g_open && g_menu == menu)) {
+        overlay_message(k_dev_how);
+        fprintf(stderr, "[overlay] developer menu: developer mode is off\n");
+        return;
+    }
     if (g_qm) {   /* F1 (or a row of it) over the quick menu: Settings in its place */
         g_qm = false;
         g_quit_ask = g_title_ask = false;
         qm_shut();
         fprintf(stderr, "[overlay] quick menu closed (Settings)\n");
     }
-    if (g_open && g_menu == menu) { set_open(false); return; }
-    if (menu == MENU_DEV && !hostopt_developer()) {   /* hidden for players: say how to turn it on */
-        overlay_message(k_dev_how);
-        fprintf(stderr, "[overlay] developer menu: developer mode is off\n");
+    if (g_open && g_menu == menu) {   /* F1 closes for good, as Back (the gameplay notice may come first) */
+        g_qm_return = false;
+        set_open(false);
         return;
     }
     if (g_menu != menu) g_page_set = 0;
@@ -3976,7 +3998,36 @@ static void clicks_vblank(uint64_t v) {
             if (g_open) set_open(false);
             qm_open();
             headless_frame();
-        } else if (!strncmp(a, "qm", 2) && g_qm) {   /* qm=<row>, qmload=<k>, qmright, qmback (overlay_quickmenu.cpp) */
+        } else if (!strcmp(a, "key=F1") || !strcmp(a, "key=Shift+F1")) {   /* as the window procedure takes them */
+            toggle_menu(a[4] == 'S' ? MENU_DEV : MENU_SETTINGS);
+            if (menu_up()) headless_frame();
+        } else if (!strncmp(a, "key=", 4) || !strncmp(a, "keyhold=", 8)) {
+            /* key=<k>: pressed, then released, a frame each (what ImGui reads);
+             * keyhold=<k>,<frames>: held down for that many frames (ImGui's key
+             * repeat starts after 0.275 s), then released */
+            static const struct { const char *name; ImGuiKey key; } k_keys[] = {
+                {"Enter", ImGuiKey_Enter}, {"Space", ImGuiKey_Space}, {"Left", ImGuiKey_LeftArrow},
+                {"Right", ImGuiKey_RightArrow}, {"Up", ImGuiKey_UpArrow}, {"Down", ImGuiKey_DownArrow},
+                {"PadA", ImGuiKey_GamepadFaceDown}};
+            const bool hold = a[3] == 'h';
+            const char *kn = a + (hold ? 8 : 4);
+            const char *comma = hold ? strchr(kn, ',') : nullptr;
+            size_t kl = comma ? (size_t)(comma - kn) : strlen(kn);
+            int frames = comma ? atoi(comma + 1) : 1;
+            if (frames < 1) frames = 1;
+            if (frames > 600) frames = 600;
+            ImGuiKey k = ImGuiKey_None;
+            for (const auto &e : k_keys)
+                if (strlen(e.name) == kl && !strncmp(kn, e.name, kl)) k = e.key;
+            if (k == ImGuiKey_None || (hold && !comma)) {
+                fprintf(stderr, "[overlay] click test: no key \"%s\"\n", kn);
+            } else {
+                io.AddKeyEvent(k, true);
+                for (int i = 0; i < frames; i++) headless_frame();
+                io.AddKeyEvent(k, false);
+                headless_frame();
+            }
+        } else if (!strncmp(a, "qm", 2) && g_qm) {   /* qm=<row>, qmload=<k>, qmassist=<k>, qmx, qmy, qmright, qmback, qmsel=<row>, qmslide=<row>,<0..1> */
             qm_do(qm_test(a, qm_context(false)));
             if (g_qm) headless_frame();
         } else if (!strncmp(a, "aspect=", 7) && g_open) {   /* the Display page's aspect combo, as a pick */
@@ -4027,6 +4078,8 @@ static void clicks_vblank(uint64_t v) {
                 g_hostopt_capture ? "held idle" : "live", hostopt_preset_names[g_hostopt.preset], g_hostopt.aspect,
                 g_revert.pending ? " (waiting for Keep)" : "", g_confirm ? " (gameplay notice)" : "",
                 g_quit_ask ? " (quit question)" : "", g_title_ask ? " (title question)" : "");
+        if (g_qm)
+            fprintf(stderr, "[overlay] click test: v%llu quick menu column %d\n", (unsigned long long)v, qm_test_col());
         if (g_cal.on || g_hostopt.gamma != GAMMA_DEFAULT || g_present_gamma != GAMMA_DEFAULT)
             fprintf(stderr, "[overlay] click test: v%llu gamma %.2f, presented %.2f%s\n", (unsigned long long)v,
                     g_hostopt.gamma / 100.0, g_present_gamma / 100.0, g_cal.on ? " (calibrating)" : "");
@@ -4057,6 +4110,19 @@ static void feed_pad(ImGuiIO &io, const host_pad &p) {
     an(ImGuiKey_GamepadLStickRight, (float)p.lx);
     an(ImGuiKey_GamepadLStickUp, (float)p.ly);
     an(ImGuiKey_GamepadLStickDown, -(float)p.ly);
+}
+
+/* Back + RB / LB fired (pad_quick_chord): the menu that Back opened closes
+ * with nothing latched, then Back and that shoulder alone are latched (they
+ * reach the game only after release); anything else held keeps reaching it */
+static void quick_chord_close(int quick) {
+    if (g_open) {
+        g_close_quiet = true;
+        set_open(false);
+        g_close_quiet = false;
+    }
+    if (g_qm) qm_close(true);
+    hostopt_menu_closed((uint16_t)(PADC_XI_BACK | (quick == PADC_QSAVE ? PADC_XI_RB : PADC_XI_LB)), 0, 0);
 }
 
 /* The pad's shortcuts, once per vblank (the real pad, or in headless tests
@@ -4103,6 +4169,35 @@ static void pad_shortcuts(const host_pad &p, uint32_t now_ms, bool focused) {
      * still follows the buttons, so nothing fires on the way back */
     bool menu_unfocused = !focused && menu_up();
     if (menu_unfocused) act = PADC_NONE;
+    {   /* Back + RB / LB (pad_quick_chord): when both are down, in either order
+         * or together, whatever else is held (padc_step's chord wants Back
+         * first and alone, and missed a press that was not just so).  The
+         * quick menu that Back opened closes; Back and the shoulder are
+         * latched (they reach the game only after release), nothing else: a
+         * direction or run button held through the chord keeps reaching the
+         * game.  Once per press: it fires again only after Back or both
+         * shoulders are let go (LB, then RB added and LB let go, was a load
+         * and then a save that replaced the load still pending). */
+        static bool qc_held;
+        int qc = PADC_NONE;
+        if (g_hostopt.pad_quick_chord && (b & PADC_XI_BACK)) {
+            int rb = (b & PADC_XI_RB) != 0, lb = (b & PADC_XI_LB) != 0;
+            qc = rb && !lb ? PADC_QSAVE : lb && !rb ? PADC_QLOAD : PADC_NONE;
+        }
+        if (!(b & PADC_XI_BACK) || !(b & (PADC_XI_RB | PADC_XI_LB))) qc_held = false;
+        bool over_game = !g_prompt && !g_start && (!(g_open || g_qm) || back_opened);
+        if (qc && !qc_held) {
+            qc_held = true;
+            if (focused && !menu_unfocused && over_game) {
+                fprintf(stderr, "[overlay] Back + %s: quick %s\n", qc == PADC_QSAVE ? "RB" : "LB",
+                        qc == PADC_QSAVE ? "save" : "load");
+                quick_chord_close(qc);
+                back_opened = false;
+                act = PADC_NONE;
+                if (sh4rt_ss_quick_allowed()) sh4rt_ss_request(qc == PADC_QLOAD, NULL, 0);
+            }
+        }
+    }
     if (act == PADC_SETTINGS && !g_prompt) {   /* on the press (padcombo.h) */
         back_opened = false;
         if ((g_open || g_qm) && g_quit_ask) quit_answer(false);   /* Back: the quit question cancelled, the menu stays */
@@ -4128,7 +4223,7 @@ static void pad_shortcuts(const host_pad &p, uint32_t now_ms, bool focused) {
         back_opened = false;
         int quick = g_hostopt.pad_quick_chord ? padc_quick_chord(b, p.lt, p.rt) : PADC_NONE;
         if (g_qm && quick) {
-            qm_close(false);
+            quick_chord_close(quick);
             fprintf(stderr, "[overlay] Back + %s: quick %s\n", quick == PADC_QSAVE ? "RB" : "LB", quick == PADC_QSAVE ? "save" : "load");
             if (sh4rt_ss_quick_allowed()) sh4rt_ss_request(quick == PADC_QLOAD, NULL, 0);
         } else if (g_qm) {
@@ -4381,7 +4476,10 @@ extern "C" int overlay_wndproc(void *hwnd, unsigned msg, uintptr_t wp, intptr_t 
         return 1;
     }
     if (msg == WM_KEYDOWN && wp == VK_ESCAPE && !menu_up() && g_win32 && !g_test) {
-        if (!repeat) qm_open();
+        if (!repeat) {
+            kbm_esc_pressed();   /* in a window Esc still frees the mouse: it stays free after the menu */
+            qm_open();
+        }
         return 1;
     }
     /* Q: Settings' Quit game (not while a key is being rebound, the calibration or another question is up) */
@@ -4543,6 +4641,7 @@ extern "C" void overlay_dump(const char *dir, uint64_t vblank, int slot, const u
             else if (!strcmp(e, "quick")) page = S_COUNT + D_COUNT + 7;       /* the quick menu (not in `all`) */
             else if (!strcmp(e, "quickload")) page = S_COUNT + D_COUNT + 8;   /* ... its Quick load column */
             else if (!strcmp(e, "quickcam")) page = S_COUNT + D_COUNT + 9;    /* ... its Camera / movement column */
+            else if (!strcmp(e, "quickassist")) page = S_COUNT + D_COUNT + 10;   /* ... its Assists column */
             else if (page_by_key(e, &m, &pg)) page = m == MENU_DEV ? S_COUNT + pg : pg;
             if (page < 0) page = S_DISPLAY;
             fprintf(stderr, "[overlay] test: menu screenshots at each frame dump (%s)\n", all ? "all pages" : e);
@@ -4610,7 +4709,7 @@ extern "C" void overlay_dump(const char *dir, uint64_t vblank, int slot, const u
         t = count++ % (S_COUNT + D_COUNT + 1);
     bool start = t == S_COUNT + D_COUNT + 2, notice = t == S_COUNT + D_COUNT + 3, toast = t == S_COUNT + D_COUNT + 4;
     bool quit = t == S_COUNT + D_COUNT + 5, title = t == S_COUNT + D_COUNT + 6;
-    int quick = t >= S_COUNT + D_COUNT + 7 && t <= S_COUNT + D_COUNT + 9 ? t - (S_COUNT + D_COUNT + 7) + 1 : 0;
+    int quick = t >= S_COUNT + D_COUNT + 7 && t <= S_COUNT + D_COUNT + 10 ? t - (S_COUNT + D_COUNT + 7) + 1 : 0;
     bool was_qm = g_qm;
     char was_msg[sizeof g_msg];
     memcpy(was_msg, g_msg, sizeof g_msg);

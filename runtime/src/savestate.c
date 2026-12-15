@@ -1202,6 +1202,7 @@ static int write_job(ss_job *j) {
             backup_name(path, 1, b1, sizeof b1);
             /* the previous quick save went to backup 1: put it back */
             int back = rotated > 0 && move_over(b1, path);
+            if (back) move_sidecar(b1, path);   /* and its picture with it */
             fprintf(stderr, "[savestate] SAVE NOT WRITTEN: cannot move %s to %s (error %lu)%s\n", tmp, path, err,
                     rotated > 0 ? (back ? "; the previous quick save is back in place"
                                         : "; the previous quick save is backup 1 (Shift+F9)") : "");
@@ -1493,6 +1494,14 @@ static ss_req *req_slot(int load) {
 }
 
 void sh4rt_ss_request(int load, const char *path, int from_script) {
+    /* a save never replaces a load still waiting for its safe point: the
+     * save would move the state about to be loaded to backup 1 (Back + LB,
+     * then RB; F9 then F5) */
+    if (!load && ((g_req.pending && g_req.load) || (g_req_next.pending && g_req_next.load))) {
+        fprintf(stderr, "[savestate] save of %s not taken: a load is waiting for the next safe point\n",
+                path ? path : "the quick save");
+        return;
+    }
     ss_req *r = req_slot(load);
     r->pending = 1;
     r->load = load;
@@ -1520,6 +1529,8 @@ int sh4rt_ss_peek(const char *path, uint64_t *vblank, uint64_t *cycles) {
 }
 
 int sh4rt_ss_pending(void) { return g_req.pending || g_req_next.pending; }
+/* the writer posts its result, then clears g_player_writing (write_job) */
+int sh4rt_ss_busy(void) { return sh4rt_ss_pending() || g_player_writing || g_post_ready; }
 
 /* Quick saves off (hostopt quick_saves; Original): the player's save-anywhere
  * keys and buttons, and the input script's `quick` items that stand for them,
@@ -1653,6 +1664,7 @@ void sh4rt_ss_test_writer(int writing, int failed) {
     g_player_writing = writing;
     g_write_failed = failed;
 }
+int sh4rt_ss_test_req(void) { return g_req.pending ? (g_req.load ? 1 : 2) : 0; }
 int sh4rt_ss_test_load_check(void) {
     int r = g_req.pending && load_after_failed_save();
     memset(&g_req, 0, sizeof g_req);

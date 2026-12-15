@@ -132,6 +132,7 @@ void sh4rt_ss_fiber_main(sh4_ctx *c, int idx);   /* savestate.c */
 void sh4rt_ss_fiber_reset(int idx);
 
 static void WINAPI fiber_main(void *param) {
+    sh4rt_log_stack_guarantee();   /* per fiber: the crash report's stack after an overflow (logfile.c) */
     host_fiber *f = (host_fiber *)param;
     sh4rt_fp_resync(g_ctx);   /* a new fiber starts in the host default FP mode */
     if (f->ss_resume) {       /* save-state load: rebuild the call chain it was parked in */

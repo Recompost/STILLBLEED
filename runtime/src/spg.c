@@ -686,7 +686,29 @@ void sampler_reset(void);   /* sampler.c */
 static uint64_t g_exit_after, g_vb_local;   /* ILLBLEED_EXIT_AFTER_VBLANKS: exit after that many vblanks of this process */
 
 /* ILLBLEED_TEST_CRASH_AT=<vblank>: an access violation there (tests the
- * crash report, logfile.c: the [crash] line and the minidump) */
+ * crash report, logfile.c: the [crash] line and the minidump);
+ * ILLBLEED_TEST_CRASH_KIND=overflow: a stack overflow instead (endless
+ * recursion on whatever runs the vblank then); =overflow_fiber: the same,
+ * at the first vblank from then on that runs on one of the game's host
+ * fibers (fiber.c; their stack guarantee is set per fiber) */
+static volatile int g_test_depth;
+extern int sh4rt_fiber_idx;   /* fiber.c: the current host fiber, 0 the main one */
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Winfinite-recursion"
+#endif
+#if defined(__clang__) || defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static int test_recurse(int n) {
+    volatile char pad[512];   /* a frame of some size, written so it is kept */
+    pad[0] = (char)n;
+    g_test_depth = n;
+    return test_recurse(n + 1) + pad[0];   /* not a tail call */
+}
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
 static void test_crash(void) {
     static int64_t at = -2;
     static uint64_t vblank;
@@ -696,6 +718,16 @@ static void test_crash(void) {
         at = e && *e ? (int64_t)strtoull(e, NULL, 10) : -1;
     }
     if (at < 0 || vblank < (uint64_t)at) return;
+    const char *kind = getenv("ILLBLEED_TEST_CRASH_KIND");
+    if (kind && (!strcmp(kind, "overflow") || !strcmp(kind, "overflow_fiber"))) {
+        if (kind[8] && sh4rt_fiber_idx == 0) return;   /* overflow_fiber: wait for a game fiber */
+        ULONG guarantee = 0;   /* 0: read this thread's or fiber's guarantee, unchanged */
+        SetThreadStackGuarantee(&guarantee);
+        fprintf(stderr, "[spg] test: a stack overflow at vblank %llu on host fiber %d, stack guarantee %lu (ILLBLEED_TEST_CRASH_AT)\n",
+                (unsigned long long)vblank, sh4rt_fiber_idx, (unsigned long)guarantee);
+        g_test_depth = test_recurse(0);
+        return;
+    }
     fprintf(stderr, "[spg] test: a crash at vblank %llu (ILLBLEED_TEST_CRASH_AT)\n", (unsigned long long)vblank);
     *(volatile int *)(uintptr_t)16 = 1;
 }

@@ -88,8 +88,9 @@ void qm_shut();
 int qm_draw(const qm_look &lk, const qm_ctx &cx);   /* one frame; a QM_DO_* for overlay.cpp */
 bool qm_back();                    /* B / Esc: true when a column closed (the menu stays) */
 void qm_saved(const char *msg, bool sync);   /* a quick save finished ("Quick saved hh:mm:ss") */
-int qm_test(const char *act, const qm_ctx &cx);   /* click test: qm=<row>, qmload=<k>, qmright, qmback */
-void qm_test_view(int col, const char *focus);    /* screenshot test: 0 the list, 1 Quick load, 2 Camera / movement */
+int qm_test(const char *act, const qm_ctx &cx);   /* click test: qm=<row>, qmload=<k>, qmassist=<k>, qmx, qmy, qmright, qmback, qmsel=, qmslide= */
+void qm_test_view(int col, const char *focus);    /* screenshot test: 0 the list, 1 Quick load, 2 Camera / movement, 3 Assists */
+int qm_test_col(void);                            /* the open column, numbered as qm_test_view's col */
 
 /* overlay_saves.cpp (Settings > Saves: the memory cards; vmucards.h does the work) */
 void draw_memory_cards_section();   /* the count, each card's files, back up / restore / delete */

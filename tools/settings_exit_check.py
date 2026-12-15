@@ -184,7 +184,9 @@ def main():
           f"exit {code}; {bad[0] if bad else 'no CANNOT WRITE line'}")
     for n in notes:
         print("note: " + n)
-    print(f"settings_exit_check: {'FAIL ' + ', '.join(sorted(set(fails))) if fails else 'all passed'} ({work})")
+    verdict = ('FAIL ' + ', '.join(sorted(set(fails))) if fails else
+               'passed, with a case not run (above)' if notes else 'all passed')
+    print(f"settings_exit_check: {verdict} ({work})")
     if not a.keep and not fails:
         shutil.rmtree(work, ignore_errors=True)
     return 1 if fails else 0

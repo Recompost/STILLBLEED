@@ -4,6 +4,7 @@
  * usage: test_gdfs <1ST_READ.BIN> [disc.gdi] [extracted/files dir]
  * Links the generated code (target test_gdfs, not built by default).
  * Addresses are Illbleed's (names from a local tools/sigmatch.py run). */
+#include "dcrt_env.h"
 #include "sh4.h"
 #include "sh4rt.h"
 
@@ -117,7 +118,7 @@ int main(int argc, char **argv) {
     memcpy(c->ram + 0x10000, bin, blen);
 
     char found[1024];
-    if (!gdi && !getenv("ILLBLEED_GDI") && hle_find_disc(argv[1], found, sizeof found) == 0) gdi = found;
+    if (!gdi && !dcrt_getenv("DCRT_GDI") && hle_find_disc(argv[1], found, sizeof found) == 0) gdi = found;
     hle_init(c, gdi);
     if (!gdrom_is_open()) { printf("SKIP: no disc image\n"); return 77; }
 

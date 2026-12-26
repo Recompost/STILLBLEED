@@ -1,0 +1,5 @@
+# The quick menu over the boot, for the overlay's click tests
+# (CMakeLists.txt: qm_wrap, ILLBLEED_OVERLAY_CLICKS at vblanks 600-700).
+# Nothing is pressed; the run ends at vblank 900.
+900 -
+exit

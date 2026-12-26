@@ -444,6 +444,7 @@ def main():
     ap.add_argument('--llvm-bin', default='', help='folder with clang-cl.exe (default: PATH, then scoop)')
     ap.add_argument('--work', default='', help='an empty or new folder (default: a new temporary one)')
     ap.add_argument('--jobs', type=int, default=3)
+    ap.add_argument('--test-jobs', type=int, default=2, help='tests at once: most of them run the game (default 2)')
     ap.add_argument('--allow-placeholders', action='store_true')
     a = ap.parse_args()
     if a.cleanup:
@@ -509,12 +510,14 @@ def run_gate(g, a, version, disc, tree, links, commit):
     py = sys.executable
     j = str(a.jobs)
 
-    code, _ = g.run('recomp', [py, '-I', 'recomp/recomp.py', 'extracted/files/1ST_READ.BIN', 'build-gen'], tree, env)
+    code, _ = g.run('recomp', [py, '-I', 'dc-runtime/recomp/recomp.py', 'extracted/files/1ST_READ.BIN', 'build-gen'], tree, env)
     if not g.verdict('the translator', code == 0):
         return 1
     gen = os.path.join(tree, 'build-gen').replace('\\', '/')
     code, _ = g.run('configure', ['cmake', '-S', '.', '-B', 'build-plain', '-G', 'Ninja', '-DCMAKE_C_COMPILER=clang-cl',
-                                  '-DCMAKE_BUILD_TYPE=Release', f'-DGEN_DIR={gen}'], tree, env)
+                                  '-DCMAKE_BUILD_TYPE=Release', f'-DGEN_DIR={gen}',
+                                  # the updater's test hook, for qm_update_row; the package's build never has it
+                                  '-DDCRT_UPDATER_TEST=ON'], tree, env)
     if not g.verdict('configure (clang-cl, Release)', code == 0):
         return 1
     code, _ = g.run('build', ['cmake', '--build', 'build-plain', '-j', j], tree, env)
@@ -523,7 +526,7 @@ def run_gate(g, a, version, disc, tree, links, commit):
         return 1
     g.say(f'plain exe sha256 {sha256_file(plain)}')
 
-    code, out = g.run('ctest', ['ctest', '--no-tests=error', '-j', j], os.path.join(tree, 'build-plain'), env)
+    code, out = g.run('ctest', ['ctest', '--no-tests=error', '-j', str(a.test_jobs)], os.path.join(tree, 'build-plain'), env)
     ctest_verdict(g, 'ctest (clang-cl)', code, out)
 
     code, out = g.run('golden', [py, '-I', 'tools/golden.py', '--release', '--exe', plain], tree, env)
@@ -537,7 +540,7 @@ def run_gate(g, a, version, disc, tree, links, commit):
         mingw = unpack_mingw(g, a.toolchain_zip)
     if g.verdict('llvm-mingw for the difftest (from the pinned zip)', bool(mingw) and os.path.isdir(mingw),
                  mingw or 'not in the zip'):
-        code, out = g.run('difftest', [py, '-I', 'tests/difftest/run_difftest.py', '--n', '3000', '--seed', '1',
+        code, out = g.run('difftest', [py, '-I', 'dc-runtime/tests/difftest/run_difftest.py', '--n', '3000', '--seed', '1',
                                        '--cc', 'both', '--mingw', mingw], tree, env)
         diffs = re.findall(r'^.*(?:mismatch|differ|diverg).*$', out, re.M | re.I)
         g.verdict('difftest --cc both', code == 0, '; '.join(x.strip() for x in diffs[-2:]))
@@ -571,7 +574,7 @@ def run_gate(g, a, version, disc, tree, links, commit):
     brt = os.path.join(mrw, 'build-rt')
     code, _ = g.run('build_mingw', ['cmake', '--build', brt, '-j', j], tree, env)
     if g.verdict('the unit tests built with the release runtime (llvm-mingw)', code == 0):
-        code, out = g.run('ctest_mingw', ['ctest', '--no-tests=error', '-j', j], brt, env)
+        code, out = g.run('ctest_mingw', ['ctest', '--no-tests=error', '-j', str(a.test_jobs)], brt, env)
         ctest_verdict(g, 'ctest (llvm-mingw, the release runtime)', code, out)
 
     # R3-2: the download every player starts with

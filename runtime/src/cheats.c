@@ -17,6 +17,8 @@
  * the count since) is taken back (cheats_monitor_count).  A monitor the
  * player found (the game's own pick-up, also with the assist on) is kept, and
  * so is one whose origin is not known (a loaded state or memory-card save). */
+#include "dcrt_env.h"
+#include "cheats.h"
 #include "hostopt.h"
 #include "sh4rt.h"
 
@@ -78,9 +80,6 @@
 #define MONITOR_IDX   7u
 #define MONITOR_MAX_CHEAT 2
 #define STAGE_TABLE   0x8C1A4130u   /* non-zero while a stage is loaded */
-
-int g_cheats_monitor_known = 1;
-int g_cheats_adrenaline_known = 1;   /* +0x0C/+0x10 = "Adrenalin" on VISITOR STATUS */
 
 static uint32_t cheat_rd32(sh4_ctx *c, uint32_t a) { uint32_t v; memcpy(&v, c->ram + SH4_RAM_OFF(a), 4); return v; }
 static float cheat_rdf(sh4_ctx *c, uint32_t a) { float v; memcpy(&v, c->ram + SH4_RAM_OFF(a), 4); return v; }
@@ -456,12 +455,12 @@ int cheats_enemy_new_life(int prev, int hp, int max) {
     return prev <= 0 || (hp == max && hp > prev);
 }
 
-/* ILLBLEED_ENEMY_LOG=1 (developer): every tracked enemy object's first 0x80
+/* DCRT_ENEMY_LOG=1 (developer): every tracked enemy object's first 0x80
  * bytes on stderr when they change ("[enemylog] v<vblank> <object> <hex>
  * player <state>"), the assist on or off (off: tracking only, no writes) */
 static int enemy_log_on(void) {
     static int on = -1;
-    if (on < 0) { const char *e = getenv("ILLBLEED_ENEMY_LOG"); on = e && *e && strcmp(e, "0"); }
+    if (on < 0) { const char *e = dcrt_getenv("DCRT_ENEMY_LOG"); on = e && *e && strcmp(e, "0"); }
     return on;
 }
 static void enemy_log(sh4_ctx *c, int i) {
@@ -601,7 +600,7 @@ void cheats_safe_point(sh4_ctx *c) {
         memset(g_en, 0, sizeof g_en);
         g_en_stage = 0;
     }
-    monitor_always(c, o->cheat_monitor && g_cheats_monitor_known);   /* off: reads only, unless undoing */
+    monitor_always(c, o->cheat_monitor);   /* off: reads only, unless undoing */
     if (!(o->cheat_invincible || o->cheat_pulse || o->cheat_adrenaline || o->cheat_no_bleed)) return;
     for (int i = 0; i < GAME_NCHARS; i++) {
         uint32_t b = STATS + (uint32_t)i * STATS_SIZE;
@@ -613,7 +612,7 @@ void cheats_safe_point(sh4_ctx *c) {
             float p = cheat_rdf(c, b + ST_PULSE), cap = (float)o->cheat_pulse_cap;
             if (p == p && p > cap && p < 1000.f) cheat_wrf(c, b + ST_PULSE, cap);
         }
-        if (o->cheat_adrenaline && g_cheats_adrenaline_known) {
+        if (o->cheat_adrenaline) {
             float v = cheat_rdf(c, b + ST_ADR), max = cheat_rdf(c, b + ST_ADR_MAX);
             if (sane(v, max) && v < max) cheat_wrf(c, b + ST_ADR, max);
         }
@@ -625,8 +624,7 @@ void cheats_safe_point(sh4_ctx *c) {
 }
 
 /* savestate.c, after a state was loaded: forget what was seen before it (the
- * player task's last run belongs to the old timeline); the free camera's
- * bookkeeping goes with it (freecam.c) */
+ * player task's last run belongs to the old timeline) */
 void cheats_state_loaded(void) {
     g_player_since = 1u << 20;
     g_boss_prev = -1;
@@ -635,5 +633,4 @@ void cheats_state_loaded(void) {
     memset(g_en, 0, sizeof g_en);
     g_en_stage = 0;
     g_monitor_owned = 0;   /* who gave a loaded state's monitor is not known: it is kept */
-    freecam_state_loaded();
 }

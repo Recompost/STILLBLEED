@@ -44,6 +44,10 @@
  * The pattern is chosen at each lub, never mid-beat.  After any silence (the
  * game's rumble and its mute, not free, a menu) the beat fades back in over
  * HB_RESUME vblanks instead of starting at full. */
+#include "dcrt_env.h"
+#include "gamedesc.h"
+#include "cheats.h"     /* cheats_player_free */
+#include "illbleed.h"
 #include "hostopt.h"
 #include "sh4rt.h"
 
@@ -161,13 +165,13 @@ static int g_init;
 static void init_once(void) {
     if (g_init) return;
     g_init = 1;
-    const char *e = getenv("ILLBLEED_SPOT_HINTS_LOG");
-    if (!(e && *e)) e = getenv("ILLBLEED_TRAP_RUMBLE_LOG");   /* old name */
+    const char *e = dcrt_getenv("DCRT_SPOT_HINTS_LOG");
+    if (!(e && *e)) e = dcrt_getenv("DCRT_TRAP_RUMBLE_LOG");   /* old name */
     if (e && *e) {
         g_log = fopen(e, "w");
         if (g_log) fprintf(g_log, "# vblank x z state why dist level bpm left right spots entries cluster tri phase\n");
     }
-    const char *l = getenv("ILLBLEED_SPOT_HINTS_LIST");
+    const char *l = dcrt_getenv("DCRT_SPOT_HINTS_LIST");
     g_log_list = l && *l && *l != '0';
     /* headless runs log the motor values but never drive a real pad */
     g_headless = sh4rt_headless();

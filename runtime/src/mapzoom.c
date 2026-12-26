@@ -2,6 +2,7 @@
 #include "mapzoom.h"
 #include "hostopt.h"
 #include "kbm.h"
+#include "illbleed.h"   /* KBM_EVENT_LOCK, KBM_PAUSE_SCREEN */
 
 #include <math.h>
 #include <stdio.h>
@@ -93,7 +94,7 @@ void mapzoom_state_loaded(void) {
 
 void mapzoom_poll(sh4_ctx *c, uint8_t *lt, uint8_t *rt, uint64_t vblank) {
     float wheel = kbm_wheel_take();   /* taken in any case: notches turned in play do not wait for the map */
-    if (!c || !c->ram || g_hostopt_capture) return;   /* Settings open: the game sees an idle pad anyway */
+    if (!c || !c->ram || hostopt_capture_game()) return;   /* Settings open: the game sees an idle pad anyway */
     const int on = g_hostopt.map_zoom != 0;
     const int map = mapzoom_is_map(mz_rd32(c->ram, MZ_EVENT_LOCK), mz_rd32(c->ram, MZ_SCREEN));
     const uint32_t lit = mz_rd32(c->ram, MZ_SCALE_LIT);
@@ -135,7 +136,7 @@ void mappan_poll(sh4_ctx *c, uint32_t pressed, uint8_t jx, uint8_t jy, uint64_t 
     const int back = kbm_back_click();
     const int back_press = back && !back_prev;
     back_prev = back;
-    if (!c || !c->ram || g_hostopt_capture) return;
+    if (!c || !c->ram || hostopt_capture_game()) return;
     if (!mapzoom_is_map(mz_rd32(c->ram, MZ_EVENT_LOCK), mz_rd32(c->ram, MZ_SCREEN))) {
         panning = 0;
         return;

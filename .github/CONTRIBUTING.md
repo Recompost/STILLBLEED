@@ -38,10 +38,12 @@ under the same licence.
    hardware manual, an oracle capture) and must not undo a hardware-measured
    value without new hardware evidence.
 4. **Record findings.** Anything verified about the hardware, the game, the
-   translator or the method goes into the pull request with its evidence
-   (what was measured or traced, and what follows from it). The project's
-   findings notes, which code comments refer to as "the findings skill", are
-   not published yet; a cleaned-up version is planned.
+   translator or the method (with its evidence) goes into the findings skill,
+   [.claude/skills/dreamcast-recomp-findings](/.claude/skills/dreamcast-recomp-findings/SKILL.md),
+   in the file for its area (`translator.md`, `timing.md`, `audio.md`,
+   `graphics.md`, `illbleed.md`, ...), in its Finding / Evidence /
+   Consequence format. Lessons for future Dreamcast recomps go in
+   `lessons.md`.
 5. **Guest state stays exact.** Options that change what the game does
    (assists, the free camera, widescreen, fast loading) must leave the game's
    own state bit-identical when they are off: the golden hashes check this.

@@ -2,8 +2,8 @@
  * variables the host options gate on, what they did, and what the display
  * shows.  Reads guest RAM and registers only.
  *
- *   ILLBLEED_STATUS_LOG=<file>     one line per vblank (header line first)
- *   ILLBLEED_STATUS_EVERY=<n>      every n-th vblank only (default 1)
+ *   DCRT_STATUS_LOG=<file>     one line per vblank (header line first)
+ *   DCRT_STATUS_EVERY=<n>      every n-th vblank only (default 1)
  *
  * Columns (addresses: findings skill, illbleed.md):
  *   v       vblank
@@ -31,6 +31,9 @@
  *   fly flp first-person look direction the Horror Monitor searches (base + target
  *           offset in 0x8C1A4950): yaw (-180..180) and pitch, degrees
  */
+#include "dcrt_env.h"
+#include "cheats.h"     /* the game's stats, area code and player-free test */
+#include "illbleed.h"
 #include "hostopt.h"
 #include "pvr.h"
 #include "sh4rt.h"
@@ -42,7 +45,7 @@
 
 static FILE *g_f;
 static int g_init, g_every = 1;
-/* ILLBLEED_STATUS_WATCH=<addr>[:1|2|4],... extra columns w0 w1 ... (hex) */
+/* DCRT_STATUS_WATCH=<addr>[:1|2|4],... extra columns w0 w1 ... (hex) */
 static uint32_t g_waddr[16];
 static int g_wsize[16], g_nw;
 
@@ -52,7 +55,7 @@ static float slog_rdf(sh4_ctx *c, uint32_t a) { float v; memcpy(&v, c->ram + SH4
 int statuslog_on(void) {
     if (!g_init) {
         g_init = 1;
-        const char *w = getenv("ILLBLEED_STATUS_WATCH");
+        const char *w = dcrt_getenv("DCRT_STATUS_WATCH");
         while (w && *w && g_nw < 16) {
             char *end;
             g_waddr[g_nw] = (uint32_t)strtoul(w, &end, 16);
@@ -63,7 +66,7 @@ int statuslog_on(void) {
             w = end;
             while (*w == ',' || *w == ' ') w++;
         }
-        const char *e = getenv("ILLBLEED_STATUS_LOG");
+        const char *e = dcrt_getenv("DCRT_STATUS_LOG");
         if (e && *e) {
             g_f = fopen(e, "w");
             if (!g_f) fprintf(stderr, "[status] cannot write %s\n", e);
@@ -74,7 +77,7 @@ int statuslog_on(void) {
                 fprintf(g_f, "\n");
             }
         }
-        e = getenv("ILLBLEED_STATUS_EVERY");
+        e = dcrt_getenv("DCRT_STATUS_EVERY");
         if (e && atoi(e) > 0) g_every = atoi(e);
     }
     return g_f != NULL;
@@ -84,7 +87,7 @@ void statuslog_vblank(sh4_ctx *c, uint64_t vblank, uint64_t renders, char show) 
     if (!statuslog_on() || !c || !c->ram) return;
     if (vblank % (uint64_t)g_every) return;
     game_stats s;
-    cheats_read(c, &s);
+    cheats_stats(c, &s);
     freecam_status fc;
     freecam_get_status(&fc);
     traprumble_status tr;

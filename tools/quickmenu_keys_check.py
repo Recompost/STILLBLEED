@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The quick menu driven by keys, headless (overlay.cpp's click test: key=, qmsel=,
+"""The quick menu driven by keys, headless (overlay.cpp's click test: key=, qmfocus=,
 qmslide=).  Each case is a bug that the mouse-driven tests did not see:
 
   run 1, the boot route, then the quick menu over the game (volume 33 in the ini):
@@ -127,9 +127,9 @@ def main():
         with open(s_idle, "w") as f:
             f.write("420 - 1\n")
 
-        clicks = ("1000:quick;1000:qmsel=Title screen;1001:key=Space;1003:key=Space;"
-                  "1004:qmsel=Quit game;1005:key=Enter;1007:key=Enter;"
-                  "1008:key=Shift+F1;1009:qmslide=Volume,0.5;1010:close")
+        clicks = ("1000:quick;1000:qmfocus=Title screen;1001:key=Space;1003:key=Space;"
+                  "1004:qmfocus=Quit game;1005:key=Enter;1007:key=Enter;"
+                  "1008:shiftf1;1009:qmslide=Volume:0.5;1010:close")
         text, code = run(a.exe, work, "keys", {"ILLBLEED_INPUT_SCRIPT": s_route, "ILLBLEED_OVERLAY_CLICKS": clicks,
                                               "ILLBLEED_VOLUME": "33", "ILLBLEED_EXIT_AFTER": "18"}, a.timeout)
         print(f"run 1 (route, keys): exit {code}")
@@ -145,21 +145,21 @@ def main():
               text.find("[overlay] quit: cancelled") > text.find("click test: v1005 key=Enter"),
               "quit: Enter again answers it (Cancel)")
         check("developer menu: developer mode is off" in text and
-              step(text, 1008, "key=Shift+F1").startswith("menu quick, game pad held idle"),
+              step(text, 1008, "shiftf1").startswith("menu quick, game pad held idle"),
               "devkey: Shift+F1 (developer mode off) leaves the quick menu up, the pad with it")
-        check("[overlay] click test: Volume slider at 50" in text, "slider: a click from 33 sets 50")
+        check("[overlay] click test: Volume 33 -> 50" in text, "slider: a click from 33 sets 50")
         check(step(text, 1010, "close").startswith("menu closed, game pad live"), "close: the game's pad live again")
 
         d_s = os.path.join(work, "saving")
         os.makedirs(os.path.join(d_s, "quicksave.ilbstate.tmp"), exist_ok=True)   # the write cannot open its file
         text, code = run(a.exe, work, "saving", {"ILLBLEED_INPUT_SCRIPT": s_idle, "ILLBLEED_EXIT_AFTER": "7",
                                                 "ILLBLEED_OVERLAY_CLICKS": "300:quick;300:qm=Quick save;"
-                                                                          "330:qmsel=Resume;332:close"}, a.timeout)
+                                                                          "330:qmfocus=Resume;332:close"}, a.timeout)
         print(f"run 2 (a quick save that fails): exit {code}")
         check(code == 0, "run 2 ended by itself")
         check("[overlay] quick menu: quick save asked for" in text and "[savestate] cannot write" in text,
               "saving: the menu's quick save was asked for and not written")
-        check("[overlay] quick menu: the quick save ended without a result" in text,
+        check("[overlay] quick menu: quick save ended without saving" in text,
               "saving: the row stops saying Saving")
 
         def ini_value(tag, key):
@@ -185,7 +185,7 @@ def main():
                                           "ILLBLEED_OVERLAY_CLICKS": clicks}, a.timeout)
 
         text, code = assist_run("assist", "preset = enhanced\n",
-                                "300:quick;300:qmsel=Assists;301:key=Enter;303:key=Down;305:key=Enter;307:close")
+                                "300:quick;300:qmfocus=Assists;301:key=Enter;303:key=Down;305:key=Enter;307:close")
         print(f"run 3 (an assist switched on with keys): exit {code}")
         check(code == 0, "run 3 ended by itself")
         lines = assist_lines(text)
@@ -195,7 +195,7 @@ def main():
         check(ini_value("assist", "cheat_invincible") in (None, "0"), "assist: the row above it stays off")
 
         text, code = assist_run("assist_off", "preset = enhanced\ncheat_no_bleed = 1\n",
-                                "300:quick;300:qmsel=Assists;301:key=Right;303:key=Down;305:key=Left;"
+                                "300:quick;300:qmfocus=Assists;301:key=Right;303:key=Down;305:key=Left;"
                                 "307:qmassist=1;309:qmassist=1;311:close")
         print(f"run 4 (switched off with keys, then the click test's switch): exit {code}")
         check(code == 0, "run 4 ended by itself")
@@ -211,7 +211,7 @@ def main():
             return int(m.group(1)) if m else None
 
         text, code = assist_run("assist_lr", "preset = enhanced\n",
-                                "300:quick;300:qmsel=Assists;301:key=Right;303:key=Left;305:key=Right;"
+                                "300:quick;300:qmfocus=Assists;301:key=Right;303:key=Left;305:key=Right;"
                                 "307:keyhold=Right,60;309:keyhold=Left,60;311:keyhold=Left,60;313:close")
         print(f"run 5 (Left / Right in the Assists column, a held key): exit {code}")
         check(code == 0, "run 5 ended by itself")

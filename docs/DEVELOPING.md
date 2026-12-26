@@ -4,11 +4,15 @@ This is the developer documentation: how the recompilation works, how to build i
 
 Game data is never part of this repository. Everything below works on files extracted from your own disc.
 
+## The runtime
+
+The translator (`recomp/`), the runtime (`runtime/src`, `runtime/include`), `third_party/`, the installer and the shared tools are **dc-runtime**, a repository of their own that holds no game's code. This repository holds only Illbleed's: its modules in `runtime/src` (the descriptor `game_illbleed.c`, its registration `games.c`, the assists `cheats.c`, the free camera, the spot hints, the map zoom, the item-list jumps, the minigame's stick, widescreen, its Settings rows, the menu sounds' loader and the status log), their tests in `runtime/tests`, the translator's config in `config/`, and its tools. CMake includes dc-runtime's `cmake/dcrt.cmake` from `DC_RUNTIME_DIR` (default: `dc-runtime/` in this tree); paths below that start with `recomp/` or `tests/difftest/` are dc-runtime's.
+
 ## Setup
 
 ```powershell
 python -I tools/gdi_extract.py "<path>\Illbleed (USA).gdi" extracted
-python -I tools/make_elf.py extracted/files/1ST_READ.BIN extracted/1ST_READ.elf
+python -I <dc-runtime>/tools/make_elf.py extracted/files/1ST_READ.BIN extracted/1ST_READ.elf
 ```
 
 `extracted/` (gitignored) then holds:
@@ -100,7 +104,7 @@ Current result: **3,074 names**. 2,229 functions are byte-matched; 845 callees a
 ## Translator (`recomp/`)
 
 ```powershell
-python -I recomp/recomp.py extracted/files/1ST_READ.BIN build-gen
+python -I <dc-runtime>/recomp/recomp.py extracted/files/1ST_READ.BIN build-gen
 ```
 
 It writes `funcs.h`, `funcs_NNN.c`, `dispatch.c` (a sorted address-to-function table for indirect calls) and `functions.txt`.
@@ -116,7 +120,7 @@ Current output: 4,327 functions and 311,231 instructions, translated in about 13
 **Building and running** (from a VS 2022 x64 developer environment):
 
 ```powershell
-cmake -S . -B build -G Ninja -DCMAKE_C_COMPILER=clang-cl -DCMAKE_BUILD_TYPE=Release -DGEN_DIR="$PWD/build-gen"
+cmake -S . -B build -G Ninja -DCMAKE_C_COMPILER=clang-cl -DCMAKE_BUILD_TYPE=Release -DGEN_DIR="$PWD/build-gen" -DDC_RUNTIME_DIR="<dc-runtime>"
 cmake --build build
 build\illbleed.exe extracted\files\1ST_READ.BIN
 ```

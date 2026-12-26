@@ -1,6 +1,6 @@
 """Fail when two runtime source files define a static function with one name.
 
-    python -I tools/check_static_names.py [runtime/src]
+    python -I tools/check_static_names.py [dc-runtime/runtime/src runtime/src]
 
 Why: the release must be reproducible (docs/DEVELOPING.md, "Reproducible
 builds").  ld.lld's call-graph profile sort in the pinned toolchain keys its
@@ -95,8 +95,13 @@ def scan(src_dir):
 
 
 def main(argv):
-    src_dir = argv[1] if len(argv) > 1 else os.path.join(ROOT, 'runtime', 'src')
-    where = scan(src_dir)
+    # the runtime's sources (the dc-runtime submodule) and the game's own: one set of names
+    src_dirs = argv[1:] or [os.path.join(ROOT, 'dc-runtime', 'runtime', 'src'), os.path.join(ROOT, 'runtime', 'src')]
+    src_dir = ', '.join(src_dirs)
+    where = {}
+    for d in src_dirs:
+        for name, files in scan(d).items():
+            where.setdefault(name, []).extend(files)
     dup = {n: fs for n, fs in where.items() if len(fs) > 1}
     if not where:
         print('check_static_names: no static functions found in %s' % src_dir)

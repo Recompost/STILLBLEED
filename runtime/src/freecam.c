@@ -45,12 +45,17 @@
  * (RS), Y moves the camera nearer/farther.  LT (the game's recentre on L)
  * also clears the offsets, and so does an R3 click (RS pressed and released
  * without the stick: freecam_recentre_request, which also gives the game its
- * L; in the first-person free look it re-centres the look).  Tests: ILLBLEED_FREECAM_STICK="v:x,y[,n];..."
+ * L; in the first-person free look it re-centres the look).  Tests: DCRT_FREECAM_STICK="v:x,y[,n];..."
  * holds the stick at (x, y) in -1..1 (and RS when a fourth field ",d" is
- * given, LT when it is ",L") for n vblanks (default 1) from vblank v; ILLBLEED_FREECAM_LOG=1 logs
+ * given, LT when it is ",L") for n vblanks (default 1) from vblank v; DCRT_FREECAM_LOG=1 logs
  * the offsets and the eye once a second while they are not zero.
  */
+#include "dcrt_env.h"
+#include "gamedesc.h"
+#include "cheats.h"     /* cheats_player_free */
+#include "illbleed.h"
 #include "hostopt.h"
+#include "replay.h"
 #include "sh4rt.h"
 #include "kbm.h"
 
@@ -130,9 +135,9 @@ static uint32_t fc_rd32(sh4_ctx *c, uint32_t a) { uint32_t v; memcpy(&v, c->ram 
 
 static void sched_init(void) {
     g_sched_init = 1;
-    const char *e = getenv("ILLBLEED_FREECAM_LOG");
+    const char *e = dcrt_getenv("DCRT_FREECAM_LOG");
     g_log = e && *e && *e != '0';
-    e = getenv("ILLBLEED_FREECAM_STICK");
+    e = dcrt_getenv("DCRT_FREECAM_STICK");
     if (!e || !*e) return;
     const char *p = e;
     while (*p) {
@@ -200,7 +205,7 @@ void freecam_reset(void) {
     F.manual = 0;
 }
 
-/* After a state load (cheats_state_loaded).  The camera hook's bookkeeping
+/* After a state load (savestate.c).  The camera hook's bookkeeping
  * (the game's own eye kept on the side, the predicted displaced eye, the
  * game's last yaw, the first-person turn) belongs to the old timeline: kept,
  * it could put the old timeline's eye into the loaded one.  It is dropped
@@ -262,8 +267,16 @@ void freecam_vblank(sh4_ctx *c) {
     float x, y, mdx, mdy;
     int rs, lt;
     if (!stick(v, &x, &y, &rs, &lt)) x = y = 0.f;
+    /* the host's stick, buttons and R3 click through the bug report's replay tape (replay.h) */
+    replay_tape_f2(RP_CAM_STICK, &x, &y);
+    {
+        uint64_t k = replay_tape(RP_CAM_BUTTONS, (uint64_t)(rs != 0) | (uint64_t)(lt != 0) << 1 | (uint64_t)(g_recentre_req != 0) << 2);
+        rs = (int)(k & 1);
+        lt = (int)(k >> 1 & 1);
+        g_recentre_req = (int)(k >> 2 & 1);
+    }
     static int key_was;
-    int key = kbm_recentre_held() && !g_hostopt_capture;   /* the key bound to L (not under a menu) */
+    int key = kbm_recentre_held() && !hostopt_capture_game();   /* the key bound to L (not under a menu) */
     int key_press = key && !key_was;
     key_was = key;
     if (key) lt = 1;

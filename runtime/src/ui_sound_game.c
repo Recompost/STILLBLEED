@@ -13,7 +13,7 @@
  * request with the descriptor's registers and TL = curve[255 - base TL + 2 *
  * volume] (TL 10 for these).
  *
- * Which ones the game's menus play (headless runs with ILLBLEED_AICA_LOG=1,
+ * Which ones the game's menus play (headless runs with DCRT_AICA_LOG=1,
  * each key-on matched to the press before it; findings skill, audio.md):
  *   request 30  cursor move (title Load Game ports, VISITOR STATUS, the
  *               save screen; pitch FNS 461, and 382 when B goes back a level)
@@ -30,8 +30,10 @@
  * ADPCM: the AICA's (aica_voice.c av_fetch: predictor 0, step 127 at the
  * start); played at 44.1 kHz x 2^OCT x (1 + FNS / 1024) with linear
  * interpolation, as the AICA does. */
+#include "dcrt_env.h"
 #include "ui_sound.h"
 #include "sh4rt.h"
+#include "illbleed.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -201,9 +203,9 @@ static int uisg_disc_read(void *ctx, uint32_t off, uint32_t len, uint8_t *dst) {
 }
 
 static void uisg_run(void) {
-    const char *e = getenv("ILLBLEED_MENU_SOUND_SOURCE");   /* builtin: never read the disc (tests, A/B) */
+    const char *e = dcrt_getenv("DCRT_MENU_SOUND_SOURCE");   /* builtin: never read the disc (tests, A/B) */
     if (e && !strcmp(e, "builtin")) {
-        fprintf(stderr, "[ui_sound] menu sounds: built-in (ILLBLEED_MENU_SOUND_SOURCE=builtin)\n");
+        fprintf(stderr, "[ui_sound] menu sounds: built-in (DCRT_MENU_SOUND_SOURCE=builtin)\n");
         return;
     }
     uint8_t pvd[2048];
@@ -235,10 +237,8 @@ static DWORD WINAPI uisg_thread(LPVOID arg) {
 }
 #endif
 
-void ui_sound_game_start(void) {
-    static int started;
-    if (started) return;
-    started = 1;
+/* the descriptor's ui_sound_start (the runtime calls it once, when host audio runs) */
+void ill_ui_sound_start(void) {
 #ifdef _WIN32
     HANDLE t = CreateThread(NULL, 0, uisg_thread, NULL, 0, NULL);
     if (t) { CloseHandle(t); return; }

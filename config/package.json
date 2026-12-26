@@ -1,0 +1,21 @@
+{
+  "_comment": "The installer's names (dc-runtime cmake/dcrt.cmake writes its product_game.h from this file, tools/setup/product.h explains each). They are what every released version used: a changed one leaves a player's install, settings or cache behind. The game's own copy of the shared ones is runtime/src/game_illbleed.c k_text (test_illbleed compares them).",
+  "name": "STILLBLEED",
+  "game": "Illbleed",
+  "disc_desc": "USA, T-46001N V1.002",
+  "discs": 1,
+  "stub_exe": "STILLBLEED.exe",
+  "setup_exe": "stillbleed-setup.exe",
+  "game_exe": "illbleed.exe",
+  "dir": "STILLBLEED",
+  "ini_name": "illbleed.ini",
+  "pipelines_name": "illbleed_pipelines.bin",
+  "publisher": "Recompost",
+  "repo": "Recompost/STILLBLEED",
+  "toolchain_repo": "Recompost/stillbleed-toolchain",
+  "install_manifest": ".stillbleed-install",
+  "window_class": "Stillbleed",
+  "data_name": "illbleed.sbd",
+  "data_extra": "disc%d.sbd",
+  "vmu_icon": "ILLBLEED.SAV"
+}

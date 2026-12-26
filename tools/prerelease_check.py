@@ -360,6 +360,7 @@ def run_game(exe, tmp, name, script_text, env_extra, timeout, sample=False, writ
     env = {k: v for k, v in os.environ.items() if not k.startswith('ILLBLEED_')}
     env.update({
         'ILLBLEED_WINDOW': '0', 'ILLBLEED_INI': 'none', 'ILLBLEED_RTC': '1000000000', 'ILLBLEED_AUDIO': '0',
+        'ILLBLEED_LOG_LIMIT': '0',   # every line: the checks count them (the limit itself: test_logfile)
         'ILLBLEED_FAST': '1', 'ILLBLEED_VMU': os.path.join(d, 'vmu.bin'), 'ILLBLEED_INPUT_SCRIPT': script,
         'ILLBLEED_STATUS_LOG': os.path.join(d, 'status.txt'), 'ILLBLEED_INTERP_LOG': os.path.join(d, 'interp.txt'),
     })
@@ -1280,9 +1281,16 @@ def stage_loading(exe, tmp, res):
     s1 = m1['attraction 1: player in control'] - m1['choose a character']
     res.check('loading', s1 < s0 - 60, 'fast loading: character select to control at least 1 s sooner',
               f'{s0} -> {s1} vblanks (menu presses included)')
-    reads = re.findall(r'\[load\] v [\d.]+ read id', r1['log'])
-    res.check('loading', len(reads) > 100 and len(reads) == len(re.findall(r'\[load\] v [\d.]+ read done', r1['log'])),
-              'fast loading: every disc read completes (one DMA end each)', f'{len(reads)} reads')
+    # a read still on its way when the script exits (streamed music reads all the time) is not a lost one:
+    # only the newest read may be open, and only if it began in the run's last second
+    ev = re.findall(r'\[load\] v ([\d.]+) read (id|done id) (\d+)', r1['log'])
+    began = {int(i): float(v) for v, k, i in ev if k == 'id'}
+    done = [int(i) for _, k, i in ev if k != 'id']
+    left = sorted(set(began) - set(done))
+    late = left == [max(began)] and began[left[0]] >= int(r1['status'][-1]['v']) - 60 if left else True
+    res.check('loading', len(began) > 100 and len(done) == len(set(done)) and set(done) <= set(began) and late,
+              'fast loading: every disc read completes (one DMA end each)',
+              f'{len(began)} reads' + (f', still open at the end: {[(i, began[i]) for i in left]}' if left else ''))
     p0, p1 = control_spot(r0, m0), control_spot(r1, m1)
     res.check('loading', p0 is not None and p0 == p1, 'same spot at control with and without fast loading', f'{p0} / {p1}')
 
@@ -1889,11 +1897,11 @@ def stage_boss(exe, tmp, res, bstate):
 
 
 # The context binding (v0.7.15; key_context, Mouse1 by default): A while
-# exploring, X in a fight (the game mode word 0x8C1A41C4 == 5 with the event
+# exploring, Y in a fight (the game mode word 0x8C1A41C4 == 5 with the event
 # lock 0x8C1A41E8 == 0).  Exploring (attraction 1's state, mode 0): Mouse1 is
 # A, the player never reaches player state 3; Space (X: jump / attack, F up to
 # v0.7.31) does, so an X would show.  In a fight (the Queen Worm state, mode
-# 5): Mouse1 swings.
+# 5): Mouse1 attacks (Y; player state 3 is X's jump).
 CTX_WATCH = '8C1A41C4,8C1A41E8'
 
 
@@ -1920,7 +1928,7 @@ def stage_context(exe, tmp, res, astate, bstate):
                       'Mouse1 exploring: the action button (A), no swing', f'player states {pst}')
         mode, pst, r = ctx_run(exe, tmp, res, 'context_attack', astate, 'Space')
         if mode is not None:
-            res.check('context', '3' in pst and '[kbm] context:' not in r['log'], 'Space exploring: X (jump / attack), player state 3',
+            res.check('context', '3' in pst and '[kbm] context:' not in r['log'], 'Space exploring: X (jump), player state 3',
                       f'player states {pst}')
     if not bstate or not os.path.exists(bstate):
         res.warn('context', 'Mouse1 in a fight not checked: no boss state (--boss-state <Queen Worm .ilbstate>)')
@@ -1929,8 +1937,8 @@ def stage_context(exe, tmp, res, astate, bstate):
     mode, pst, r = ctx_run(exe, tmp, res, 'context_fight', bstate, 'Mouse1', 160)
     if mode is not None:
         res.check('context', mode == [('5', '0')], 'the Queen Worm state: a fight (mode 5, no event lock)', f'mode, lock {mode}')
-        res.check('context', '[kbm] context: attack (X, in a fight)' in r['log'] and '3' in pst,
-                  'Mouse1 in a fight: attack (X), a swing', f'player states {pst}')
+        res.check('context', '[kbm] context: attack (Y, in a fight)' in r['log'],
+                  'Mouse1 in a fight: attack (Y)', f'player states {pst}')
 
 
 # The ENEMY bar's pointer also shows regular enemies; an infinite one (HB02B,
@@ -2676,6 +2684,7 @@ def stage_logtee(exe, tmp, res):
     logf, prevf = os.path.join(d, 'session.log'), os.path.join(d, 'session.prev.log')
     env = {k: v for k, v in os.environ.items() if not k.startswith('ILLBLEED_')}
     env.update({'ILLBLEED_WINDOW': '0', 'ILLBLEED_INI': 'none', 'ILLBLEED_RTC': '1000000000', 'ILLBLEED_AUDIO': '0',
+                'ILLBLEED_LOG_LIMIT': '0',   # the file's limit on repeated lines is on purpose (test_logfile)
                 'ILLBLEED_FAST': '1', 'ILLBLEED_VMU': os.path.join(d, 'vmu.bin'), 'ILLBLEED_INPUT_SCRIPT': script,
                 'ILLBLEED_LOG': logf})
     outs = []

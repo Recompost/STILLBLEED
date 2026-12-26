@@ -107,7 +107,7 @@ static uint32_t mj_rd32(const uint8_t *ram, uint32_t a) {
 void menujump_state_loaded(void) { menujump_reset(&g_mj); }
 
 void menujump_poll(sh4_ctx *c, uint16_t *buttons, uint8_t *lt, uint8_t *rt, uint8_t x, uint8_t y, uint64_t vblank) {
-    if (!g_hostopt.menu_heading_jump || g_hostopt_capture || !c || !c->ram) {
+    if (!g_hostopt.menu_heading_jump || hostopt_capture_game() || !c || !c->ram) {
         /* off, or Settings open (the game gets an idle pad): no jump, nothing withheld */
         if (g_mj.phase != MJ_IDLE || g_mj.pending || g_mj.l_eat || g_mj.r_eat) {
             menujump_reset(&g_mj);

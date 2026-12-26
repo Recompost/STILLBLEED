@@ -4,7 +4,7 @@
 
 Everything is written under --work (removed first).  Covers review 4:
   A-7  the gate's disc: an .sbd (given, or named by disc_image.txt) is refused
-  A-8  cmake/version.cmake records the commit passed as COMMIT, with no git;
+  A-8  dc-runtime's cmake/version.cmake records the commit passed as COMMIT, with no git;
        make_release's check of the commit in the reference exe
   A-9  each junction removed on its own at the end of a run, the hint always
        printed; promote writes the record and sums before the rename;
@@ -203,7 +203,7 @@ def test_release_dir(work, gated):
     check(refused(os.path.join(work, 'no-such-dir')) is None, 'A-9 a new release folder is fine')
 
 
-def test_commit(work, cmake):
+def test_commit(work, cmake, script):
     c = '0123456789abcdef0123456789abcdef01234567'
     check(make_release.commit_in_exe(b'xx 0.7.21, commit 0123456789\0yy', c), 'A-8 the commit is found in the exe')
     check(not make_release.commit_in_exe(b'xx 0.7.21\0yy', c), 'A-8 an exe without the commit is refused')
@@ -216,11 +216,14 @@ def test_commit(work, cmake):
     out = os.path.join(work, 'version.c')
     env = dict(os.environ)
     env['PATH'] = os.path.dirname(cmake)   # no git on the PATH: like make_release's reduced PATH
+    # the script is the shared runtime's (CMakeLists.txt: ${RT}/cmake/version.cmake, passed as --version-cmake)
+    check(os.path.isfile(script), 'A-8 version.cmake is where the build runs it: %s' % script)
     r = subprocess.run([cmake, '-DSRC=' + src, '-DOUT=' + out, '-DOVERRIDE=9.9.9', '-DCOMMIT=' + c, '-P',
-                        os.path.join(ROOT, 'cmake', 'version.cmake')], capture_output=True, text=True, env=env)
+                        script], capture_output=True, text=True, env=env)
     text = open(out).read() if os.path.isfile(out) else ''
     check(r.returncode == 0 and '"9.9.9, commit 0123456789"' in text,
-          'A-8 version.cmake records COMMIT with no git on the PATH: %s' % text.strip().splitlines()[-1:])
+          'A-8 version.cmake records COMMIT with no git on the PATH: %s%s'
+          % (text.strip().splitlines()[-1:], '' if r.returncode == 0 else ' (cmake: %s)' % r.stderr.strip()[-300:]))
 
 
 def test_icon_scan(work, cmake):
@@ -266,12 +269,12 @@ def test_icon_scan(work, cmake):
     # scanned for the game's icon
     own = os.path.join(work, 'own.ico')
     touch(own, b'owner artwork')
-    check(not make_release.icon_scan([('tools/setup/setup.ico', own)], needles) and
+    check(not make_release.icon_scan([('dc-runtime/tools/setup/setup.ico', own)], needles) and
           make_release.icon_scan([('tools/other/setup.ico', own)], needles) and
           make_release.icon_scan([('setup.ico', own)], needles),
-          'icon: only tools/setup/setup.ico is allowed as an .ico')
+          'icon: only dc-runtime/tools/setup/setup.ico is allowed as an .ico')
     touch(own, b'..' + img2 + b'..')
-    check(make_release.icon_scan([('tools/setup/setup.ico', own)], needles),
+    check(make_release.icon_scan([('dc-runtime/tools/setup/setup.ico', own)], needles),
           'icon: the allowed path holding the game icon is still flagged')
     check(make_release.pe_resource_types(b'not a PE file') == set() and gate.pe_resource_types(b'MZ') == set(),
           'icon: pe_resource_types of something that is not a PE file')
@@ -309,6 +312,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--work', required=True)
     ap.add_argument('--cmake', default='')
+    ap.add_argument('--version-cmake', default=os.path.join(ROOT, 'dc-runtime', 'cmake', 'version.cmake'))
     a = ap.parse_args()
     work = os.path.abspath(a.work)
     if os.path.isdir(work):
@@ -322,7 +326,7 @@ def main():
     test_remove_links(work)
     gated = test_promote(work)
     test_release_dir(work, gated)
-    test_commit(work, a.cmake)
+    test_commit(work, a.cmake, a.version_cmake)
     test_icon_scan(work, a.cmake)
     test_profile_records()
     for n in gate.LINK_NAMES:

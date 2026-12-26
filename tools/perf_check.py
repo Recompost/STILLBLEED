@@ -4,6 +4,11 @@ artificial background load.  One command, PASS or FAIL.
 
   python -I tools/perf_check.py [--exe build/illbleed.exe] [--scene graveyard|attraction]
                                 [--seconds 30] [--load N] [--runs 1] [--fast-only]
+  python -I tools/perf_check.py [--exe ...] --state <a save state> [...]
+
+--state: phase 1 is skipped and the timed run starts from a copy of that
+state (a player's quick save, any place in the game), the stick going round a
+square while the camera turns.
 
 Phase 1 (FAST, cached per executable): boot along the scene's route
 (tools/input_scripts/boot_to_graveyard.txt or boot_to_attraction1.txt) and
@@ -43,6 +48,10 @@ SCENES = {
     # route, what to do while timing (loops forever; the run is cut by time)
     'graveyard': ('boot_to_graveyard.txt', 'walk-to 410 -340 3 600\nwalk-to 430 -295 3 600\n'),
     'attraction': ('boot_to_attraction1.txt', 'walk-to 368 -352 3 600\nwalk-to 320 -374 3 600\n'),
+    # --state: a player's save state, anywhere: the stick round a square,
+    # turning the camera
+    'state': (None, '+0 - 120 y=-1\n+0 - 90 x=1 mouse=12,0\n+0 - 120 y=1\n+0 - 90 x=-1 mouse=-12,0\n'
+                    '+0 - 60 x=0.7 y=-0.7\n+0 - 60 x=-0.7 y=0.7\n'),
 }
 
 
@@ -55,7 +64,8 @@ def busy(stop_at):
 
 def base_env(tmp):
     env = {k: v for k, v in os.environ.items() if not k.startswith('ILLBLEED_')}
-    env.update({'ILLBLEED_WINDOW': '0', 'ILLBLEED_INI': 'none', 'ILLBLEED_RTC': '1000000000',
+    # host input off: a run never reads a controller or the keyboard
+    env.update({'ILLBLEED_WINDOW': '0', 'ILLBLEED_HOST_INPUT': '0', 'ILLBLEED_INI': 'none', 'ILLBLEED_RTC': '1000000000',
                 'ILLBLEED_VMU': os.path.join(tmp, 'vmu.bin')})
     return env
 
@@ -164,6 +174,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--exe', default=os.path.join(ROOT, 'build', 'illbleed.exe'))
     ap.add_argument('--scene', default='graveyard', choices=sorted(SCENES))
+    ap.add_argument('--state', help='time steady play from this save state (a copy is used; scene "state")')
     ap.add_argument('--seconds', type=float, default=30)
     ap.add_argument('--load', type=int, default=0, help='busy-loop processes running meanwhile')
     ap.add_argument('--runs', type=int, default=1)
@@ -187,7 +198,18 @@ def main():
         return 77
     if a.keep:
         os.makedirs(a.keep, exist_ok=True)
-    state = make_state(exe, a.scene, a.cache)
+    if a.state:
+        if not os.path.isfile(a.state):
+            print(f'SKIP: {a.state} not found')
+            return 77
+        a.scene = 'state'
+        os.makedirs(a.cache, exist_ok=True)
+        state = os.path.join(a.cache, 'given_' + os.path.basename(a.state))
+        shutil.copyfile(a.state, state)   # a copy: never the player's file
+    elif a.scene == 'state':
+        ap.error('--scene state needs --state <file>')
+    else:
+        state = make_state(exe, a.scene, a.cache)
     fail = False
     for i in range(a.runs):
         r = run_once(exe, a.scene, state, a, f'{a.scene}_load{a.load}_{i}')

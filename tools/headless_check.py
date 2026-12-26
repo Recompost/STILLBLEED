@@ -102,7 +102,7 @@ def main(argv):
         fails.append('the process had a top-level window')
     if 'window created' in text or '[display]' in text or 'exclusive fullscreen' in text:
         fails.append('window / display-mode lines in the log')
-    if 'null device (ILLBLEED_AUDIO=null)' not in text:
+    if 'null device (DCRT_AUDIO=null)' not in text:
         fails.append('audio device is not the null one')
     if '[maple] host input off' not in text:
         fails.append('host input (the real pad / keyboard) not turned off')

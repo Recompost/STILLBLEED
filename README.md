@@ -15,7 +15,7 @@ recommended.
 > other trademarks belong to their owners. It is provided **as is, without warranty of any kind: use it at your own risk**.
 > See [DISCLAIMER.md](DISCLAIMER.md).
 
-Current version: **v1.1.1** (see [CHANGELOG.md](CHANGELOG.md)).
+Current version: **v1.2.0** (see [CHANGELOG.md](CHANGELOG.md)).
 
 **Machine-crafted, human-tuned.** STILLBLEED was built with AI doing the
 translation and the engineering, and a person testing it on a real Dreamcast
@@ -40,8 +40,11 @@ processors named below are estimates from those measurements, not tests.
 
 **Minimum for full speed (60 frames per second):**
 
-- **Windows 10 or 11, 64-bit.** No other systems are tested yet (Steam Deck /
-  Proton is untested).
+- **Windows 10 or 11, 64-bit.** It has been tested on Windows 11 only;
+  Windows 10 should work but is untested. Linux, the Steam Deck (SteamOS),
+  Proton and Wine have not been tried at all, so whether the game, its
+  installer (`stillbleed-setup.exe`), the in-game updater and controllers
+  work there is unknown. There is no native Linux version.
 - **Graphics:** a GPU with **Vulkan 1.3**, on a current driver: NVIDIA
   GeForce GTX 750 / 750 Ti or GTX 900 series (2014) or newer, AMD Radeon RX
   400 series (2016) or newer, or Intel HD Graphics of a 6th-generation Core
@@ -313,7 +316,7 @@ Sections:
   resolutions), VSync, anti-aliasing, aspect ratio (Auto, 4:3, 16:10, 16:9,
   21:9, 32:9; Auto follows your screen, or the window's shape in a window,
   from 4:3 up to 32:9),
-  internal resolution (Auto or 1x-8x), texture filtering, HUD and text (smooth
+  internal resolution (Auto, at most 5x, or 1x-8x), texture filtering, HUD and text (smooth
   as on the Dreamcast, or sharp at high resolutions). After a display change
   Settings asks whether to keep it and reverts it after 15 seconds if you do
   nothing (so a mode your screen cannot show comes back by itself); Keep, or
@@ -368,7 +371,7 @@ closes. The full list of options is in
 
 | Xbox controller | Dreamcast |
 |---|---|
-| A / B / X / Y | A / B / X / Y (in the game: A examines / takes / talks, B cancels, X jumps while exploring and attacks in a fight, Y the map) |
+| A / B / X / Y | A / B / X / Y (in the game: A examines / takes / talks, B cancels, X jumps, Y opens the map and attacks in a fight, R looks in first person and uses a ranged weapon) |
 | LB / RB and LT / RT | L / R triggers |
 | LB / RB in VISITOR STATUS > ITEM LIST | previous / next heading: RECOVERY, THE OTHERS, DOCUMENTS (Enhanced; Settings > Controls > Menus) |
 | LT / LB and RT / RB on the map | zoom out / in, 0.25x to 4x; both together: back to the game's scale (Enhanced; Settings > Controls > Menus) |
@@ -410,14 +413,15 @@ pointer is just hidden).
 |---|---|
 | W A S D | move (full tilt: runs with "Always run on full tilt"); in the bonus minigame also the D-pad (with its stick option on) |
 | Left Shift (hold) | walk |
-| Left mouse button | action or attack: examine / take / talk (A) while exploring, attack (X) in a fight |
-| Space | jump / attack (X): jump while exploring, attack in a fight |
+| Left mouse button | action or attack: examine / take / talk (A) while exploring, attack (Y) in a fight |
+| F | attack (Y); works only in a fight |
+| Space | jump (X) |
 | E, Enter | examine / take / confirm; in the Horror Monitor lens: search (A) |
 | Q, Backspace | cancel / back (B) |
-| Right mouse button, V | first-person view, R (then E opens the Horror Monitor) |
+| Right mouse button, V | first-person view, R (then E opens the Horror Monitor); in a fight, a ranged weapon if you carry one |
 | R, middle mouse button | re-centre the camera (L); in the first-person free look, the look |
 | R / V in the item list | previous / next heading (L / R, with the item list heading jump on) |
-| Tab, M | map (Y) |
+| Tab, M | map (Y; in a fight this button attacks) |
 | Mouse wheel on the map | zoom in / out (with the map zoom on) |
 | Move the mouse on the map | scroll the map (as the stick does, following the mouse; mouse sensitivity sets the speed) |
 | Right mouse button on the map or VISITOR STATUS | back: closes the map, leaves VISITOR STATUS or its page (B); the other mouse buttons do nothing there |
@@ -433,6 +437,11 @@ is the action button. On PRESS START BUTTON, the keys bound to action and the
 left mouse button's binding (Enter, E and the left mouse button by default)
 press Start, and only Start: rebound, the rule follows those two bindings.
 Everywhere else they are unchanged.
+
+Up to 1.1.1 the "Jump / attack" key only jumped, and nothing on the keyboard
+or the left mouse button attacked. An illbleed.ini from before this is moved
+once: its `key_attack` line becomes `key_jump`, and attack gets F (or the
+first free key of G, C, X). Keys you changed yourself are kept.
 
 | Key | Action |
 |---|---|
@@ -574,14 +583,15 @@ set `ILLBLEED_GDI`, `ILLBLEED_INI`, `ILLBLEED_VMU` and `ILLBLEED_SAVESTATE_DIR`
   edges, such as hair, may look doubled or trailing. For the smoothest motion
   use exclusive fullscreen at 60 Hz, set your display to 60 Hz, or enable
   G-Sync/FreeSync (with VSync on). Settings > Display shows this hint when it
-  applies. At 60 Hz one frame in about 1000 is shown twice (a small hitch every
-  ~17 s); 59 Hz (59.94) avoids it; 120 Hz is smooth too.
+  applies. At 60 Hz and 120 Hz the game runs in step with the screen (about
+  0.1% faster or slower than the console), so no frame is shown twice.
 - **Exclusive fullscreen and DSR resolutions** have been tested less than
   borderless fullscreen.
-- **Widescreen edges in a few 4:3 scenes:** some scenes the game draws for
-  4:3 (for example the trapdoor trap by the mud outside the house) can briefly
-  show the background, such as the sky, at the sides in widescreen. The 4:3
-  aspect (Settings > Display) shows them as on the console.
+- **Widescreen edges in a few 4:3 scenes:** a scene the game draws for 4:3
+  may briefly show the background, such as the sky, at the sides in
+  widescreen. The trapdoor trap by the mud outside the house no longer does,
+  and no other such scene is known. The 4:3 aspect (Settings > Display)
+  shows them as on the console.
 - **Loud scenes** clip as they do on the console (the game's mix goes over full
   scale). The developer menu has an optional limiter.
 - **Controllers:** only XInput controllers are read directly; the first one
@@ -602,8 +612,10 @@ The game has a bug reporter that collects everything needed for you:
    next to it, in the `bugreports` folder (with `tools/play.ps1`:
    `build\play\bugreports`; otherwise next to `illbleed.exe`). It holds a
    screenshot, the log, your system (Windows version, CPU, RAM, GPU and driver,
-   displays, controllers), your settings, the last minute of controller input,
-   a frame-time and audio summary, and `report.txt` with three questions: what
+   displays, controllers), your settings, the controller, keyboard and mouse
+   input the game received in the last minutes (at most 10; nothing typed in
+   other programs), the last 2 seconds of pictures (Settings > Help turns them
+   off), a frame-time and audio summary, and `report.txt` with three questions: what
    happened, what you expected, and whether it happens again.
 3. In Settings > Help, **Open a bug report on GitHub** opens the issue form in
    your browser, already filled in with your version and system. Answer the

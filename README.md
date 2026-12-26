@@ -15,7 +15,7 @@ recommended.
 > other trademarks belong to their owners. It is provided **as is, without warranty of any kind: use it at your own risk**.
 > See [DISCLAIMER.md](DISCLAIMER.md).
 
-Current version: **v1.2.0** (see [CHANGELOG.md](CHANGELOG.md)).
+Current version: **v1.2.1** (see [CHANGELOG.md](CHANGELOG.md)).
 
 **Machine-crafted, human-tuned.** STILLBLEED was built with AI doing the
 translation and the engineering, and a person testing it on a real Dreamcast

@@ -156,6 +156,12 @@ if(NOT SH4RT_TESTS_ONLY AND DCRT_PYTHON)
              COMMAND "${DCRT_PYTHON}" -I "${CMAKE_SOURCE_DIR}/tools/vmucards_check.py"
                      $<TARGET_FILE:illbleed> "${EXTRACTED_DIR}/files/1ST_READ.BIN")
     set_tests_properties(vmucards_save_b1 PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 960)
+    # a quick load on the save screen's page with the slots loses no slot
+    # (tools/card_quickload_check.py; SKIPs likewise)
+    add_test(NAME card_quickload
+             COMMAND "${DCRT_PYTHON}" -I "${CMAKE_SOURCE_DIR}/tools/card_quickload_check.py"
+                     $<TARGET_FILE:illbleed> "${EXTRACTED_DIR}/files/1ST_READ.BIN")
+    set_tests_properties(card_quickload PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 960)
     # the pipeline cache across versions: an older version's file (the old
     # format, other shaders) keeps its key list and the warm-up builds them;
     # another key layout is ignored; setup's --build-pipelines lists them all

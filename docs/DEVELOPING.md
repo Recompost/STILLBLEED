@@ -6,7 +6,7 @@ Game data is never part of this repository. Everything below works on files extr
 
 ## The runtime
 
-The translator (`recomp/`), the runtime (`runtime/src`, `runtime/include`), `third_party/`, the installer and the shared tools are **dc-runtime**, a repository of their own that holds no game's code. This repository holds only Illbleed's: its modules in `runtime/src` (the descriptor `game_illbleed.c`, its registration `games.c`, the assists `cheats.c`, the free camera, the spot hints, the map zoom, the item-list jumps, the minigame's stick, widescreen, its Settings rows, the menu sounds' loader and the status log), their tests in `runtime/tests`, the translator's config in `config/`, and its tools. CMake includes dc-runtime's `cmake/dcrt.cmake` from `DC_RUNTIME_DIR` (default: `dc-runtime/` in this tree); paths below that start with `recomp/` or `tests/difftest/` are dc-runtime's.
+The translator (`recomp/`), the runtime (`runtime/src`, `runtime/include`), `third_party/`, the installer and the shared tools are **dc-runtime**, which holds no game's code; the public source has a copy of it in `dc-runtime/`. The rest is only Illbleed's: its modules in `runtime/src` (the descriptor `game_illbleed.c`, its registration `games.c`, the assists `cheats.c`, the free camera, the spot hints, the map zoom, the item-list jumps, the minigame's stick, widescreen, its Settings rows, the menu sounds' loader and the status log), their tests in `runtime/tests`, the translator's config in `config/`, and its tools. CMake includes dc-runtime's `cmake/dcrt.cmake` from `DC_RUNTIME_DIR` (default: `dc-runtime/` in this tree); paths below that start with `recomp/` or `tests/difftest/` are dc-runtime's.
 
 ## Setup
 

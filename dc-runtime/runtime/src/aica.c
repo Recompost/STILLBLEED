@@ -59,7 +59,7 @@
  *      save-state loads without the fade (A/B tests),
  *      DCRT_AUDIO_WAV=<path> records the output (stereo s16
  *      44.1 kHz) from the first non-silent frame for DCRT_AUDIO_WAV_SECONDS
- *      (default 20), DCRT_AICA_LOG=1 logs key-ons and register traffic (=keyon: the key-ons only),
+ *      (default 20), DCRT_AICA_LOG=1 logs key-ons and register traffic (=keyon: the key-ons and -offs only),
  *      DCRT_AUDIO_LIMITER=1 limits instead of saturating,
  *      DCRT_AICA_MODEL=released / console runs the AICA and ARM7 as
  *      STILLBLEED released them or as the console does, against the game's
@@ -249,6 +249,9 @@ static void key_channels(void) {
         } else if (!on && v->phase != EG_RELEASE) {
             aica_voice_key_off(v);
             g_keyoffs++;
+            if (g_log)
+                fprintf(stderr, "[aica] key off ch%u (sample %llu, vblank %llu)\n", ch, (unsigned long long)g_samples,
+                        (unsigned long long)holly_raise_count(0, 3));
         }
     }
 }

@@ -40,6 +40,11 @@
  * "replay_end" is printed (statehash.c), and a headless run (or
  * DCRT_REPLAY_EXIT=1) exits; with a window the host input takes over.
  *
+ * "In step to the end" compares the input's calls only, not the guest's RAM:
+ * a replay whose RAM differs can say it.  A memory card still out at the base
+ * (maple.c maple_card_out, after a quick load) is on the tape as
+ * `# card_out <A> <B> <C> <D>`, the DMAs left per port, only when not all 0.
+ *
  * Not on the tape: a guest-changing setting changed between the base and the
  * report (the replay uses the report's settings throughout), the Settings
  * screen's actions that write the guest (cheats applied at once, a disc
@@ -82,6 +87,7 @@ enum {
 int replay_playing(void);
 /* two "Where:" lines alike: the same text, numbers with a decimal point (positions) within 2 (tests) */
 int replay_where_same(const char *a, const char *b);
+int replay_loading(void);   /* 1 while a replay's own state is being loaded (the tape is read, not started) */
 uint64_t replay_tape(int ch, uint64_t live);
 /* two floats on one channel */
 void replay_tape_f2(int ch, float *a, float *b);

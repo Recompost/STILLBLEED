@@ -7,6 +7,11 @@ This file was started during v0.7.8. The entries for earlier versions, and
 the fuller detail of the entries up to v0.7.13, are reconstructed from the
 git history (commit messages and diffs).
 
+## v1.2.1 (2026-12-26)
+### Fixed
+- **Memory card saves are kept after a quick load:** if you made a quick save while the page with the three save slots was open, saved to a slot and then loaded that quick save, saving to another slot emptied the first one. The game now reads the memory card again after every quick load.
+- **A quick save waits for the memory card:** made while the game is saving to the memory card, it is taken as soon as that save is finished.
+
 ## v1.2.0 (2026-12-26)
 ### New
 - **Synced to your display:** the game now runs in step with the screen when its refresh rate is close to a multiple of 60 Hz, so motion is more even. The speed changes by about 0.1% and the sound is matched to it.
@@ -30,7 +35,7 @@ git history (commit messages and diffs).
 
 ### Building
 - **Neutral names in the runtime:** switches and build settings are `DCRT_X` now; every `ILLBLEED_X` and `STILLBLEED_X` name still works (`DCRT_X` wins if both are set). The installer's names come from `config/package.json`. Nothing a player has is renamed: `illbleed.ini`, saves, quick saves, the shader cache and the install stay as they are.
-- **STILLBLEED builds on dc-runtime, the shared runtime, and this repository holds only Illbleed's own code.** The translator, the runtime, `third_party/`, the installer and the shared tools moved out; CMake includes dc-runtime's package (`-DDC_RUNTIME_DIR=<checkout>`, docs/DEVELOPING.md "The runtime"). Illbleed's modules stay in `runtime/src` with the current code: the descriptor and its registration (`game_illbleed.c`, `games.c`), the assists (`cheats.c`), the free camera, the spot hints, the map zoom, the item-list jumps, the minigame's stick, widescreen (`ill_wide.c`), its Settings rows (`overlay_illbleed.cpp`), the first-person invert and the keyboard's fight test (`ill_pad.c`), the menu sounds' loader and the status log. The runtime reaches them only through the descriptor: new hooks for the camera's reset and re-centre, the status log, input scripts' walk-to, the title state for Settings' Title screen (Illbleed's modes 2, 3, 4 and 7 are the runtime's 2; the log then says mode 2 where it said 3, 4 or 7) and the menu sounds; the developer menu's Stats page and Camera rows are Illbleed's own rows. Their tests came along (test_cheats, test_gdfs, test_mapzoom, test_menujump, test_minigame, test_ui_sound_game, and test_illbleed for the registration, every flag and hook, the fight test and the title modes).
+- **STILLBLEED builds on dc-runtime, the shared runtime, which the source has in its own folder, `dc-runtime/`; the rest is only Illbleed's own code.** The translator, the runtime, `third_party/`, the installer and the shared tools moved out; CMake includes dc-runtime's package (`-DDC_RUNTIME_DIR=<checkout>`, docs/DEVELOPING.md "The runtime"). Illbleed's modules stay in `runtime/src` with the current code: the descriptor and its registration (`game_illbleed.c`, `games.c`), the assists (`cheats.c`), the free camera, the spot hints, the map zoom, the item-list jumps, the minigame's stick, widescreen (`ill_wide.c`), its Settings rows (`overlay_illbleed.cpp`), the first-person invert and the keyboard's fight test (`ill_pad.c`), the menu sounds' loader and the status log. The runtime reaches them only through the descriptor: new hooks for the camera's reset and re-centre, the status log, input scripts' walk-to, the title state for Settings' Title screen (Illbleed's modes 2, 3, 4 and 7 are the runtime's 2; the log then says mode 2 where it said 3, 4 or 7) and the menu sounds; the developer menu's Stats page and Camera rows are Illbleed's own rows. Their tests came along (test_cheats, test_gdfs, test_mapzoom, test_menujump, test_minigame, test_ui_sound_game, and test_illbleed for the registration, every flag and hook, the fight test and the title modes).
 
 ## v1.1.1 (2026-12-15)
 ### New

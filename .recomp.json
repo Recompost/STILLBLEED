@@ -1,0 +1,25 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Illbleed",
+  "project": "STILLBLEED",
+  "wikidata": "Q929820",
+  "system": "Dreamcast",
+  "type": "recomp",
+  "status": "released",
+  "targets": [
+    "Windows"
+  ],
+  "approach": "Static recompilation: the game's SH-4 program translated to C, with a native runtime",
+  "original": {
+    "region": "USA",
+    "revision": "1.002",
+    "serial": "T-46001N"
+  },
+  "maintainers": [
+    {
+      "name": "Recompost",
+      "link": "https://github.com/Recompost"
+    }
+  ],
+  "notes": "You need your own copy of the game (USA)."
+}
